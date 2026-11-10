@@ -7,9 +7,9 @@
 set -eu
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 WORK=${WORK:-$REPO/work}
-DARLING_LOL_REF=${DARLING_LOL_REF:-bbfa4c6}
-# open upstream pull requests applied on top (diffs in patches/upstream-prs/); #105 and #107 are merged
-UPSTREAM_PRS=${UPSTREAM_PRS-90 103 111 60-launcher}
+DARLING_LOL_REF=${DARLING_LOL_REF:-cf1fc55}
+# open upstream pull requests applied on top, in this order (diffs in patches/upstream-prs/, each on top of the previous)
+UPSTREAM_PRS=${UPSTREAM_PRS-171 175 176 188 173 161 185 186 189 182 188-manifest}
 JOBS=${JOBS:-$(nproc)}
 IMAGE=darling-lol-appimage-build:noble
 mkdir -p "$WORK" "$REPO/release"

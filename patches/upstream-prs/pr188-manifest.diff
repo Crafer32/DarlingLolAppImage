@@ -1,0 +1,13 @@
+diff --git a/upstream/manifest.json b/upstream/manifest.json
+index cb17eda..597a32b 100644
+--- a/upstream/manifest.json
++++ b/upstream/manifest.json
+@@ -292,7 +292,7 @@
+       "revision": "3cfffcf2c5b5900169c964facdf42cc05c23005c",
+       "repository": "https://github.com/darlinghq/darling-security.git",
+       "patch": "patches/security.patch",
+-      "modified_files": 11,
++      "modified_files": 13,
+       "new_files": []
+     },
+     {

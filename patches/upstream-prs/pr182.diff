@@ -1,0 +1,858 @@
+diff --git a/docs/TESTING.md b/docs/TESTING.md
+index 1e80d10..f05c816 100644
+--- a/docs/TESTING.md
++++ b/docs/TESTING.md
+@@ -587,6 +587,24 @@ sh tools/riot-lsem-model/sensitivity-check.sh
+ 
+ `extract-lsem.py` copies the shipped local-semaphore table and trap functions verbatim out of the patched `mach_traps.c`; it refuses to run if the generation-checked token compare-exchange or the negative destroy marker is missing. The model compiles that code with shims for the raw syscalls and server RPCs. It runs create/destroy churn with name reuse on 8 threads, waiter/signaler pairs, timed waits, `signal_all`, destroy while waiting, and the XNU ordering of `wait_signal`. Expected: `LSEM_MODEL checks=686 failed=0 spurious_success=0 lost_wakeup=0 steal=0 hang=0`. The sensitivity check re-breaks the protocol in a copy and must report failures: positive tombstone (`failed=5 spurious_success=1`), missing generation bump (`failed=2 spurious_success=400`). Outputs go to `build/riot-lsem-model`.
+ 
++## Metal vertex attribute reflection
++
++After building and installing the Metal, Indium and Iridium overlays:
++
++```sh
++python3 scripts/configure.py
++python3 build/runtime/tools/build-riot-metal-attribute-check.py
++darling shell env DYLD_FRAMEWORK_PATH=/Users/$USER/RuntimeFrameworks \
++  DYLD_LIBRARY_PATH=/Users/$USER/RuntimeLibraries \
++  "/Volumes/SystemRoot$PWD/build/riot-metal-attribute-check" \
++  "/Volumes/SystemRoot$PWD/build/darling-src/src/external/metal/deps/indium/test/cubemap/shaders.metallib"
++```
++
++The check loads the cubemap shader and verifies the names, indices, types and
++active flags of both vertex-attribute reflection APIs, as well as the absence
++of vertex attributes on a fragment function. Use the configured guest username
++in place of `$USER` if it differs from the host username.
++
+ ## Metal bind model
+ 
+ ```sh
+diff --git a/docs/TROUBLESHOOTING.md b/docs/TROUBLESHOOTING.md
+index 38efd3e..5777688 100644
+--- a/docs/TROUBLESHOOTING.md
++++ b/docs/TROUBLESHOOTING.md
+@@ -777,6 +777,18 @@ With the window visual and compositor draw buffer fixes (#22) and the RPC socket
+ 
+ If the game window stays black on NVIDIA, check `metal-device.log` as described in [Check which GPU rendered](#check-which-gpu-rendered).
+ 
++On an RTX 3060 with driver 615.78.08, a practice game rejected a Metal
++constant vertex layout (`stepFunction=Constant`, `stepRate=0`). Indium now
++maps this layout to a zero-stride Vulkan vertex binding, so every vertex reads
++the same element. That stopped the immediate failure, but the window remained
++black: the game repeatedly queried vertex attributes and received `nil`, and
++the vertex streams used by the shader were not bound. Iridium now preserves the
++AIR vertex-input names, indices and types, and Metal exposes them through
++`vertexAttributes` and `stageInputAttributes`. The reporter confirmed that
++the practice game renders after installing both changes. A separate warning
++about an unbound constant buffer at slot 29 remains and needs investigation;
++this successful observation does not establish that every scene works.
++
+ ## Vulkan device or ICD selection
+ 
+ The Metal wrapper renders with Vulkan and hands each frame to an OpenGL (EGL)
+diff --git a/patches/metal--deps--indium.patch b/patches/metal--deps--indium.patch
+index 4825c6b..c7a3b4a 100644
+--- a/patches/metal--deps--indium.patch
++++ b/patches/metal--deps--indium.patch
+@@ -4789,7 +4789,34 @@ index 1b6bb3b..97a1116 100644
+  	shaderStage.module = _vertexFunction->library()->shaderModule();
+  	shaderStage.pName = vertexFunctionName.c_str();
+  	stages.push_back(shaderStage);
+-@@ -168,6 +205,7 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
++@@ -92,10 +129,13 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
++ 		for (const auto& [index, layout]: desc.layouts) {
++ 			VkVertexInputBindingDescription bindingDesc {};
++ 
++-			if (layout.stepRate != 1) {
+++			// Metal's constant step always fetches the same element. Vulkan's
+++			// zero stride provides that behavior for every vertex and instance.
+++			const bool constant = layout.stepFunction == VertexStepFunction::Constant && layout.stepRate == 0;
+++			if (!constant && layout.stepRate != 1) {
++ 				throw std::runtime_error("TODO: support step rates other than 1");
++ 			}
++-			if (layout.stepFunction != VertexStepFunction::PerVertex && layout.stepFunction != VertexStepFunction::PerInstance) {
+++			if (!constant && layout.stepFunction != VertexStepFunction::PerVertex && layout.stepFunction != VertexStepFunction::PerInstance) {
++ 				throw std::runtime_error("TODO: support step functions other than per-vertex and per-instance");
++ 			}
++ 
++@@ -104,8 +144,8 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
++ 			++currIndex;
++ 
++ 			bindingDesc.binding = vulkanIndex;
++-			bindingDesc.stride = layout.stride;
++-			bindingDesc.inputRate = (layout.stepFunction == VertexStepFunction::PerVertex) ? VK_VERTEX_INPUT_RATE_VERTEX : VK_VERTEX_INPUT_RATE_INSTANCE;
+++			bindingDesc.stride = constant ? 0 : layout.stride;
+++			bindingDesc.inputRate = (layout.stepFunction == VertexStepFunction::PerInstance) ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX;
++ 
++ 			vertexBindingDescs.push_back(bindingDesc);
++ 		}
++@@ -168,6 +208,7 @@ void Indium::PrivateRenderPipelineState::recreatePipeline(VkRenderPass compatibl
+  		tmp.dstAlphaBlendFactor = blendFactorToVkBlendFactor(colorInfo.destinationAlphaBlendFactor);
+  		tmp.alphaBlendOp = blendOperationToVkBlendOp(colorInfo.alphaBlendOperation);
+  		tmp.colorWriteMask = colorWriteMaskToVkColorComponentFlags(colorInfo.writeMask);
+@@ -6080,7 +6107,7 @@ index 21c501f..9f6663b 100644
+  				++location;
+  				_outputValueIDs.push_back(var);
+  				builder.referenceGlobalVariable(var);
+-@@ -472,13 +984,60 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -472,13 +984,67 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  		auto type = llvmTypeToSPIRVType(builder, funcRetType);
+  		auto ptrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::Output, type, 8));
+  		auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Output);
+@@ -6108,11 +6135,16 @@ index 21c501f..9f6663b 100644
+ +        if (kind == "air.buffer") arg.type = BindingType::Buffer;
+ +        else if (kind == "air.texture") arg.type = BindingType::Texture;
+ +        else if (kind == "air.sampler") arg.type = BindingType::Sampler;
+++        else if (kind == "air.vertex_input") arg.type = BindingType::VertexInput;
+ +        else continue;
+++        bool hasLocationIndex = false;
+ +        for (size_t i = 2; i + 1 < info.size(); ++i) {
+ +            if (!DynamicLLVM::LLVMIsAMDString(info[i])) continue;
+ +            auto key = llvmMDStringToStringView(info[i]);
+-+            if (key == "air.location_index") arg.index = DynamicLLVM::LLVMConstIntGetZExtValue(info[i+1]);
+++            if (key == "air.location_index") {
+++                arg.index = DynamicLLVM::LLVMConstIntGetZExtValue(info[i+1]);
+++                hasLocationIndex = true;
+++            }
+ +            else if (key == "air.arg_name") arg.name = llvmMDStringToStringView(info[i+1]);
+ +            else if (key == "air.arg_type_name") arg.typeName = llvmMDStringToStringView(info[i+1]);
+ +            else if (key == "air.arg_type_size") arg.size = DynamicLLVM::LLVMConstIntGetZExtValue(info[i+1]);
+@@ -6136,13 +6168,15 @@ index 21c501f..9f6663b 100644
+ +                }
+ +            }
+ +        }
+++        // Vertex attribute indices must come from AIR, not parameter order or a default.
+++        if (arg.type == BindingType::VertexInput && !hasLocationIndex) continue;
+ +        funcInfo.arguments.push_back(std::move(arg));
+ +    }
+ +
+  
+  	//
+  	// analyze parameters and mark special values (like the vertex ID)
+-@@ -519,7 +1078,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -519,7 +1085,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  			auto kind = llvmMDStringToStringView(parameterInfo[1]);
+  
+  			if (kind == "air.buffer") {
+@@ -6153,7 +6187,7 @@ index 21c501f..9f6663b 100644
+  				auto addrPtrTypeInst = SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::PhysicalStorageBuffer, type, 8);
+  				auto addrPtrType = builder.declareType(addrPtrTypeInst);
+  				bufferMembers.push_back(SPIRV::Type::Member { addrPtrType, 8 * bufferIndex, {} });
+-@@ -575,7 +1136,21 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -575,7 +1143,21 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  			_parameterIDs.push_back(load);
+  			builder.associateExistingResultID(load, llparamVal);
+  			builder.setResultType(load, intType);
+@@ -6176,7 +6210,7 @@ index 21c501f..9f6663b 100644
+  			// find the location index info
+  			size_t infoIdx = 0;
+  			for (; infoIdx < parameterInfo.size(); ++infoIdx) {
+-@@ -620,7 +1195,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -620,7 +1202,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  			auto var = builder.addGlobalVariable(ptrType, SPIRV::StorageClass::Input);
+  			auto load = builder.encodeLoad(type, var);
+  
+@@ -6185,7 +6219,7 @@ index 21c501f..9f6663b 100644
+  			++paramLocation;
+  
+  			builder.referenceGlobalVariable(var);
+-@@ -631,9 +1206,18 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -631,9 +1213,18 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  			builder.setResultType(load, type);
+  		} else if (kind == "air.vertex_input") {
+  			auto type = llvmTypeToSPIRVType(builder, funcParamTypes[i]);
+@@ -6206,7 +6240,7 @@ index 21c501f..9f6663b 100644
+  
+  			// find the location index info
+  			size_t infoIdx = 0;
+-@@ -761,14 +1345,19 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -761,14 +1352,19 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  				realSampleType = fakeSampleType;
+  			}
+  
+@@ -6234,7 +6268,7 @@ index 21c501f..9f6663b 100644
+  			auto imagePtrType = builder.declareType(SPIRV::Type(SPIRV::Type::PointerTag {}, SPIRV::StorageClass::UniformConstant, imageType, 8));
+  			auto var = builder.addGlobalVariable(imagePtrType, SPIRV::StorageClass::UniformConstant);
+  			//auto load = builder.encodeLoad(imageType, var);
+-@@ -959,68 +1548,98 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -959,68 +1555,98 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  	enum class CFGType {
+  		None = 0,
+  		Selection,
+@@ -6382,7 +6416,7 @@ index 21c501f..9f6663b 100644
+  		if (isFirst) {
+  			isFirst = false;
+  
+-@@ -1030,16 +1649,54 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1030,16 +1656,54 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  			builder.insertLabel(builder.lookupResultID(reinterpret_cast<uintptr_t>(bb)));
+  		}
+  
+@@ -6438,7 +6472,7 @@ index 21c501f..9f6663b 100644
+  
+  					builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
+  					builder.setResultType(resID, type);
+-@@ -1048,6 +1705,18 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1048,6 +1712,18 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  				// TODO: look into using physical addressing instead of logical addressing, which should simplify the translation process
+  				//       (since i *think* that's the same addressing mode used by Metal code)
+  
+@@ -6457,7 +6491,7 @@ index 21c501f..9f6663b 100644
+  				case LLVMGetElementPtr: {
+  					auto base = DynamicLLVM::LLVMGetOperand(inst, 0);
+  					auto targetType = DynamicLLVM::LLVMTypeOf(inst);
+-@@ -1060,17 +1729,32 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1060,17 +1736,32 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  						indices.push_back(llvmValueToResultID(builder, llindex));
+  					}
+  
+@@ -6491,7 +6525,7 @@ index 21c501f..9f6663b 100644
+  					// strangely enough, SPIR-V provides no instruction that can do an initial pointer offset like LLVM's GEP does.
+  					// there's OpPtrAccessChain, which is tantalizingly named, but unfortunately that instruction doesn't work as expected
+  					// either. i've tried using the raw index (i.e. in element units) and the multiplied index (i.e. in bytes), but no dice.
+-@@ -1112,6 +1796,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1112,6 +1803,9 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  						op = access;
+  					}
+  
+@@ -6501,7 +6535,7 @@ index 21c501f..9f6663b 100644
+  					auto resID = builder.encodeLoad(type, op, alignment);
+  
+  					builder.associateExistingResultID(resID, reinterpret_cast<uintptr_t>(inst));
+-@@ -1149,50 +1836,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1149,50 +1843,8 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  						auto arg = DynamicLLVM::LLVMGetOperand(inst, 0);
+  
+  						resID = builder.encodeConvertUToF(type, llvmValueToResultID(builder, arg));
+@@ -6554,7 +6588,7 @@ index 21c501f..9f6663b 100644
+  						auto arg = DynamicLLVM::LLVMGetOperand(inst, 0);
+  
+  						resID = builder.encodeFConvert(type, llvmValueToResultID(builder, arg));
+-@@ -1223,14 +1868,33 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1223,14 +1875,33 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  						auto operand2 = DynamicLLVM::LLVMGetOperand(inst, 1);
+  
+  						resID = builder.encodeFMax(type, llvmValueToResultID(builder, operand1), llvmValueToResultID(builder, operand2));
+@@ -6591,7 +6625,7 @@ index 21c501f..9f6663b 100644
+  				case LLVMFMul:
+  				case LLVMFDiv:
+  				case LLVMFAdd:
+-@@ -1365,28 +2029,81 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1365,28 +2036,81 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  					auto op1 = DynamicLLVM::LLVMGetOperand(inst, 0);
+  					auto op2 = DynamicLLVM::LLVMGetOperand(inst, 1);
+  					auto predicate = DynamicLLVM::LLVMGetFCmpPredicate(inst);
+@@ -6684,7 +6718,7 @@ index 21c501f..9f6663b 100644
+  					if (DynamicLLVM::LLVMIsConditional(inst)) {
+  						auto condition = DynamicLLVM::LLVMGetCondition(inst);
+  						auto trueLabel = DynamicLLVM::LLVMBasicBlockAsValue(DynamicLLVM::LLVMGetSuccessor(inst, 0));
+-@@ -1422,25 +2139,38 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1422,25 +2146,38 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  					auto type = llvmTypeToSPIRVType(builder, lltype);
+  
+  					std::vector<std::pair<SPIRV::ResultID, SPIRV::ResultID>> variablesAndBlocks;
+@@ -6726,7 +6760,7 @@ index 21c501f..9f6663b 100644
+  
+  					// ensure the resulting pointer storage class is the same as the input pointer storage class
+  					auto typeInst = *builder.reverseLookupType(type);
+-@@ -1474,6 +2204,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
++@@ -1474,6 +2211,7 @@ void Iridium::AIR::Function::analyze(SPIRV::Builder& builder, OutputInfo& output
+  		}
+  	}
+  
+diff --git a/patches/metal.patch b/patches/metal.patch
+index 067124a..c85ac46 100644
+--- a/patches/metal.patch
++++ b/patches/metal.patch
+@@ -186,6 +186,100 @@ index a3efc96..4205a41 100644
+  
+  - (id<MTLBuffer>)newBufferWithLength: (NSUInteger)length
+                               options: (MTLResourceOptions)options;
++diff --git a/include/Metal/MTLLibrary.h b/include/Metal/MTLLibrary.h
++index 427df92..7574bb2 100644
++--- a/include/Metal/MTLLibrary.h
+++++ b/include/Metal/MTLLibrary.h
++@@ -15,8 +15,87 @@ METAL_DECLARATIONS_BEGIN
++ @protocol MTLDevice;
++ @protocol MTLArgumentEncoder;
++ 
++-@class MTLVertexAttribute;
++-@class MTLAttribute;
+++typedef NS_ENUM(NSUInteger, MTLDataType) {
+++	MTLDataTypeNone = 0,
+++	MTLDataTypeStruct = 1,
+++	MTLDataTypeArray = 2,
+++	MTLDataTypeFloat = 3,
+++	MTLDataTypeFloat2 = 4,
+++	MTLDataTypeFloat3 = 5,
+++	MTLDataTypeFloat4 = 6,
+++	MTLDataTypeFloat2x2 = 7,
+++	MTLDataTypeFloat2x3 = 8,
+++	MTLDataTypeFloat2x4 = 9,
+++	MTLDataTypeFloat3x2 = 10,
+++	MTLDataTypeFloat3x3 = 11,
+++	MTLDataTypeFloat3x4 = 12,
+++	MTLDataTypeFloat4x2 = 13,
+++	MTLDataTypeFloat4x3 = 14,
+++	MTLDataTypeFloat4x4 = 15,
+++	MTLDataTypeHalf = 16,
+++	MTLDataTypeHalf2 = 17,
+++	MTLDataTypeHalf3 = 18,
+++	MTLDataTypeHalf4 = 19,
+++	MTLDataTypeHalf2x2 = 20,
+++	MTLDataTypeHalf2x3 = 21,
+++	MTLDataTypeHalf2x4 = 22,
+++	MTLDataTypeHalf3x2 = 23,
+++	MTLDataTypeHalf3x3 = 24,
+++	MTLDataTypeHalf3x4 = 25,
+++	MTLDataTypeHalf4x2 = 26,
+++	MTLDataTypeHalf4x3 = 27,
+++	MTLDataTypeHalf4x4 = 28,
+++	MTLDataTypeInt = 29,
+++	MTLDataTypeInt2 = 30,
+++	MTLDataTypeInt3 = 31,
+++	MTLDataTypeInt4 = 32,
+++	MTLDataTypeUInt = 33,
+++	MTLDataTypeUInt2 = 34,
+++	MTLDataTypeUInt3 = 35,
+++	MTLDataTypeUInt4 = 36,
+++	MTLDataTypeShort = 37,
+++	MTLDataTypeShort2 = 38,
+++	MTLDataTypeShort3 = 39,
+++	MTLDataTypeShort4 = 40,
+++	MTLDataTypeUShort = 41,
+++	MTLDataTypeUShort2 = 42,
+++	MTLDataTypeUShort3 = 43,
+++	MTLDataTypeUShort4 = 44,
+++	MTLDataTypeChar = 45,
+++	MTLDataTypeChar2 = 46,
+++	MTLDataTypeChar3 = 47,
+++	MTLDataTypeChar4 = 48,
+++	MTLDataTypeUChar = 49,
+++	MTLDataTypeUChar2 = 50,
+++	MTLDataTypeUChar3 = 51,
+++	MTLDataTypeUChar4 = 52,
+++	MTLDataTypeBool = 53,
+++	MTLDataTypeBool2 = 54,
+++	MTLDataTypeBool3 = 55,
+++	MTLDataTypeBool4 = 56,
+++	MTLDataTypeLong = 81,
+++	MTLDataTypeLong2 = 82,
+++	MTLDataTypeLong3 = 83,
+++	MTLDataTypeLong4 = 84,
+++	MTLDataTypeULong = 85,
+++	MTLDataTypeULong2 = 86,
+++	MTLDataTypeULong3 = 87,
+++	MTLDataTypeULong4 = 88,
+++};
+++
+++@interface MTLVertexAttribute : NSObject
+++@property(readonly) NSString* name;
+++@property(readonly) NSUInteger attributeIndex;
+++@property(readonly) MTLDataType attributeType;
+++@property(readonly, getter=isActive) BOOL active;
+++@end
+++
+++@interface MTLAttribute : NSObject
+++@property(readonly) NSString* name;
+++@property(readonly) NSUInteger attributeIndex;
+++@property(readonly) MTLDataType attributeType;
+++@property(readonly, getter=isActive) BOOL active;
+++@end
++ @class MTLFunctionConstant;
++ @class MTLArgument;
++ 
+ diff --git a/include/Metal/MTLRenderCommandEncoder.h b/include/Metal/MTLRenderCommandEncoder.h
+ index 5a3845c..caeab7c 100644
+ --- a/include/Metal/MTLRenderCommandEncoder.h
+@@ -1626,10 +1720,10 @@ index f58184a..88ec70f 100644
+  		return nil;
+  	}
+ diff --git a/src/Metal/MTLLibrary.mm b/src/Metal/MTLLibrary.mm
+-index 0feb46e..a88794f 100644
++index 0feb46e..703c437 100644
+ --- a/src/Metal/MTLLibrary.mm
+ +++ b/src/Metal/MTLLibrary.mm
+-@@ -1,6 +1,7 @@
++@@ -1,10 +1,108 @@
+  // SPDX-FileCopyrightText: 2026 Darling Developers
+  // SPDX-License-Identifier: MPL-2.0
+  
+@@ -1637,7 +1731,108 @@ index 0feb46e..a88794f 100644
+  #import <Metal/MTLLibraryInternal.h>
+  #import <Metal/MTLDevice.h>
+  #import <Metal/stubs.h>
+-@@ -27,10 +28,12 @@
++ 
+++#if DARLING_METAL_ENABLED
+++// AIR type names use the Metal scalar/vector/matrix spelling. Unknown names
+++// deliberately remain MTLDataTypeNone rather than being guessed from storage.
+++static MTLDataType dataTypeForVertexInput(const std::string& name)
+++{
+++	static const struct {
+++		const char* name;
+++		size_t length;
+++		MTLDataType type;
+++	} types[] = {
+++		{"float", 5, MTLDataTypeFloat},
+++		{"half", 4, MTLDataTypeHalf},
+++		{"int", 3, MTLDataTypeInt},
+++		{"uint", 4, MTLDataTypeUInt},
+++		{"short", 5, MTLDataTypeShort},
+++		{"ushort", 6, MTLDataTypeUShort},
+++		{"char", 4, MTLDataTypeChar},
+++		{"uchar", 5, MTLDataTypeUChar},
+++		{"bool", 4, MTLDataTypeBool},
+++		{"long", 4, MTLDataTypeLong},
+++		{"ulong", 5, MTLDataTypeULong},
+++	};
+++	for (const auto& type : types) {
+++		if (name.compare(0, type.length, type.name) != 0)
+++			continue;
+++		if (name.size() == type.length)
+++			return type.type;
+++		if (name.size() == type.length + 1 && name[type.length] >= '2' && name[type.length] <= '4')
+++			return static_cast<MTLDataType>(type.type + name[type.length] - '1');
+++		if ((type.type == MTLDataTypeFloat || type.type == MTLDataTypeHalf) &&
+++		    name.size() == type.length + 3 &&
+++		    name[type.length] >= '2' && name[type.length] <= '4' &&
+++		    name[type.length + 1] == 'x' &&
+++		    name[type.length + 2] >= '2' && name[type.length + 2] <= '4')
+++			return static_cast<MTLDataType>(type.type + 4 +
+++				(name[type.length] - '2') * 3 + name[type.length + 2] - '2');
+++	}
+++	return MTLDataTypeNone;
+++}
+++
+++@interface MTLVertexAttribute (Internal)
+++- (instancetype)initWithInfo: (const Iridium::ArgumentInfo&)info;
+++@end
+++
+++@interface MTLAttribute (Internal)
+++- (instancetype)initWithInfo: (const Iridium::ArgumentInfo&)info;
+++@end
+++#endif
+++
+++@implementation MTLVertexAttribute
+++@synthesize name = _name;
+++@synthesize attributeIndex = _attributeIndex;
+++@synthesize attributeType = _attributeType;
+++- (BOOL)isActive { return YES; }
+++#if DARLING_METAL_ENABLED
+++- (instancetype)initWithInfo: (const Iridium::ArgumentInfo&)info
+++{
+++	self = [super init];
+++	if (self) {
+++		_name = [[NSString alloc] initWithUTF8String: info.name.c_str()];
+++		_attributeIndex = info.index;
+++		_attributeType = dataTypeForVertexInput(info.typeName);
+++	}
+++	return self;
+++}
+++#endif
+++- (void)dealloc
+++{
+++	[_name release];
+++	[super dealloc];
+++}
+++@end
+++
+++@implementation MTLAttribute
+++@synthesize name = _name;
+++@synthesize attributeIndex = _attributeIndex;
+++@synthesize attributeType = _attributeType;
+++- (BOOL)isActive { return YES; }
+++#if DARLING_METAL_ENABLED
+++- (instancetype)initWithInfo: (const Iridium::ArgumentInfo&)info
+++{
+++	self = [super init];
+++	if (self) {
+++		_name = [[NSString alloc] initWithUTF8String: info.name.c_str()];
+++		_attributeIndex = info.index;
+++		_attributeType = dataTypeForVertexInput(info.typeName);
+++	}
+++	return self;
+++}
+++#endif
+++- (void)dealloc
+++{
+++	[_name release];
+++	[super dealloc];
+++}
+++@end
+++
++ @implementation MTLFunctionInternal
++ 
++ #if DARLING_METAL_ENABLED
++@@ -27,10 +125,31 @@
+  	self = [super init];
+  	if (self != nil) {
+  		_function = function;
+@@ -1648,10 +1843,29 @@ index 0feb46e..a88794f 100644
+  		// cache the name
+ -		_name = [NSString stringWithUTF8String: _function->name().c_str()];
+ +		_name = [[NSString alloc] initWithUTF8String: _function->name().c_str()];
+++
+++		if (_functionType == MTLFunctionTypeVertex) {
+++			NSMutableArray* vertexAttributes = [[NSMutableArray alloc] init];
+++			NSMutableArray* stageInputAttributes = [[NSMutableArray alloc] init];
+++			for (const auto& info : _function->argumentInfo()) {
+++				if (info.type != Iridium::BindingType::VertexInput)
+++					continue;
+++				MTLVertexAttribute* vertexAttribute = [[MTLVertexAttribute alloc] initWithInfo: info];
+++				MTLAttribute* stageInputAttribute = [[MTLAttribute alloc] initWithInfo: info];
+++				[vertexAttributes addObject: vertexAttribute];
+++				[stageInputAttributes addObject: stageInputAttribute];
+++				[vertexAttribute release];
+++				[stageInputAttribute release];
+++			}
+++			_vertexAttributes = [vertexAttributes copy];
+++			_stageInputAttributes = [stageInputAttributes copy];
+++			[vertexAttributes release];
+++			[stageInputAttributes release];
+++		}
+  	}
+  	return self;
+  }
+-@@ -121,13 +124,31 @@ MTL_UNSUPPORTED_CLASS
++@@ -121,13 +240,31 @@ MTL_UNSUPPORTED_CLASS
+  
+  - (id<MTLFunction>)newFunctionWithName: (NSString*)functionName
+  {
+@@ -3290,8 +3504,78 @@ index cde968d..0a016c6 100644
+  #endif
+ -
+  @end
++diff --git a/src/Metal/Metal.mm b/src/Metal/Metal.mm
++index dfe5174..d9282ad 100644
++--- a/src/Metal/Metal.mm
+++++ b/src/Metal/Metal.mm
++@@ -2,6 +2,7 @@
++ // SPDX-License-Identifier: MPL-2.0
++ 
++ #import <Metal/Metal.h>
+++#import <objc/runtime.h>
++ #if DARLING_METAL_ENABLED
++ #include <indium/indium.hpp>
++ #endif
++@@ -40,3 +41,56 @@ static void finitMetal(void) {
++ };
++ 
++ #endif
+++
+++// darling-lol: counter constants and descriptor classes linked by the current
+++// Riot Client's Electron (ANGLE). Darling's Metal has no counters, argument
+++// buffers, indirect command buffers or capture descriptors; a message the
+++// classes do not implement returns nil or 0 instead of raising.
+++#import <Foundation/NSInvocation.h>
+++#import <Foundation/NSMethodSignature.h>
+++
+++extern "C" NSString* const MTLCommonCounterSetTimestamp = @"timestamp";
+++extern "C" NSString* const MTLCommonCounterTimestamp = @"GPUTimestamp";
+++
+++static void rclolReturnZero(NSInvocation* invocation)
+++{
+++	char zero[64] = {0};
+++	NSUInteger length = [[invocation methodSignature] methodReturnLength];
+++	if (length > 0 && length <= sizeof(zero))
+++		[invocation setReturnValue:zero];
+++}
+++
+++/* One object argument per colon in the selector, so a stub accepts the
+++ * arguments of the message it answers (a fixed "@@:" made NSInvocation reject
+++ * setters with "invoked with 3 args, but 2 expected"). */
+++static NSMethodSignature* rclolStubSignature(SEL sel)
+++{
+++	char types[64] = "@@:";
+++	size_t length = 3;
+++	for (const char *c = sel_getName(sel); *c != '\0' && length < sizeof(types) - 1; ++c) {
+++		if (*c == ':')
+++			types[length++] = '@';
+++	}
+++	types[length] = '\0';
+++	return [NSMethodSignature signatureWithObjCTypes:types];
+++}
+++
+++#define RCLOL_NIL_STUB_CLASS(name) \
+++	@interface name : NSObject @end \
+++	@implementation name \
+++	+ (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { \
+++		return [super methodSignatureForSelector:sel] ?: rclolStubSignature(sel); \
+++	} \
+++	+ (void)forwardInvocation:(NSInvocation*)invocation { rclolReturnZero(invocation); } \
+++	- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { \
+++		return [super methodSignatureForSelector:sel] ?: rclolStubSignature(sel); \
+++	} \
+++	- (void)forwardInvocation:(NSInvocation*)invocation { rclolReturnZero(invocation); } \
+++	@end
+++
+++RCLOL_NIL_STUB_CLASS(MTLArgumentDescriptor)
+++RCLOL_NIL_STUB_CLASS(MTLBlitPassDescriptor)
+++RCLOL_NIL_STUB_CLASS(MTLCaptureDescriptor)
+++RCLOL_NIL_STUB_CLASS(MTLCounterSampleBufferDescriptor)
+++RCLOL_NIL_STUB_CLASS(MTLFunctionConstantValues)
+++RCLOL_NIL_STUB_CLASS(MTLIndirectCommandBufferDescriptor)
+ diff --git a/include/Metal/MTLArgument.h b/include/Metal/MTLArgument.h
+ new file mode 100644
++index 0000000..60120d6
+ --- /dev/null
+ +++ b/include/Metal/MTLArgument.h
+ @@ -0,0 +1,29 @@
+@@ -3326,6 +3610,7 @@ new file mode 100644
+ +#endif
+ diff --git a/include/Metal/MTLBlitCommandEncoder.h b/include/Metal/MTLBlitCommandEncoder.h
+ new file mode 100644
++index 0000000..46fa9b7
+ --- /dev/null
+ +++ b/include/Metal/MTLBlitCommandEncoder.h
+ @@ -0,0 +1,28 @@
+@@ -3359,6 +3644,7 @@ new file mode 100644
+ +#endif
+ diff --git a/include/Metal/MTLExceptionBridge.h b/include/Metal/MTLExceptionBridge.h
+ new file mode 100644
++index 0000000..c0c1662
+ --- /dev/null
+ +++ b/include/Metal/MTLExceptionBridge.h
+ @@ -0,0 +1,23 @@
+@@ -3387,6 +3673,7 @@ new file mode 100644
+ +}
+ diff --git a/include/Metal/MTLTrace.h b/include/Metal/MTLTrace.h
+ new file mode 100644
++index 0000000..fcfba19
+ --- /dev/null
+ +++ b/include/Metal/MTLTrace.h
+ @@ -0,0 +1,106 @@
+@@ -3498,6 +3785,7 @@ new file mode 100644
+ +}
+ diff --git a/private-include/Metal/MTLArgumentInternal.h b/private-include/Metal/MTLArgumentInternal.h
+ new file mode 100644
++index 0000000..5f64902
+ --- /dev/null
+ +++ b/private-include/Metal/MTLArgumentInternal.h
+ @@ -0,0 +1,15 @@
+@@ -3518,6 +3806,7 @@ new file mode 100644
+ +#endif
+ diff --git a/private-include/Metal/MTLBlitCommandEncoderInternal.h b/private-include/Metal/MTLBlitCommandEncoderInternal.h
+ new file mode 100644
++index 0000000..e324b56
+ --- /dev/null
+ +++ b/private-include/Metal/MTLBlitCommandEncoderInternal.h
+ @@ -0,0 +1,15 @@
+@@ -3538,6 +3827,7 @@ new file mode 100644
+ +#endif
+ diff --git a/private-include/Metal/MTLDepthStencilInternal.h b/private-include/Metal/MTLDepthStencilInternal.h
+ new file mode 100644
++index 0000000..0a7136c
+ --- /dev/null
+ +++ b/private-include/Metal/MTLDepthStencilInternal.h
+ @@ -0,0 +1,27 @@
+@@ -3570,6 +3860,7 @@ new file mode 100644
+ +#endif
+ diff --git a/private-include/Metal/MTLDeviceInfo.h b/private-include/Metal/MTLDeviceInfo.h
+ new file mode 100644
++index 0000000..64aaf15
+ --- /dev/null
+ +++ b/private-include/Metal/MTLDeviceInfo.h
+ @@ -0,0 +1,166 @@
+@@ -3741,6 +4032,7 @@ new file mode 100644
+ +#endif // _METAL_MTLDEVICEINFO_H_
+ diff --git a/private-include/Metal/MTLSamplerStateInternal.h b/private-include/Metal/MTLSamplerStateInternal.h
+ new file mode 100644
++index 0000000..f0149fe
+ --- /dev/null
+ +++ b/private-include/Metal/MTLSamplerStateInternal.h
+ @@ -0,0 +1,13 @@
+@@ -3759,6 +4051,7 @@ new file mode 100644
+ +#endif
+ diff --git a/private-include/Metal/MTLVertexDescriptorInternal.h b/private-include/Metal/MTLVertexDescriptorInternal.h
+ new file mode 100644
++index 0000000..d9e20e9
+ --- /dev/null
+ +++ b/private-include/Metal/MTLVertexDescriptorInternal.h
+ @@ -0,0 +1,13 @@
+@@ -3777,9 +4070,10 @@ new file mode 100644
+ +#endif
+ diff --git a/src/Metal/MTLArgument.mm b/src/Metal/MTLArgument.mm
+ new file mode 100644
++index 0000000..c20d4cc
+ --- /dev/null
+ +++ b/src/Metal/MTLArgument.mm
+-@@ -0,0 +1,78 @@
++@@ -0,0 +1,79 @@
+ +#import <Metal/MTLArgumentInternal.h>
+ +@implementation MTLStructMember
+ +@synthesize name=_name, offset=_offset;
+@@ -3815,6 +4109,7 @@ new file mode 100644
+ +static NSArray* argumentsForFunction(std::shared_ptr<Indium::Function> function) {
+ +    NSMutableArray* result=[NSMutableArray array];
+ +    if(function)for(const auto& info:function->argumentInfo()){
+++        if(info.type==Iridium::BindingType::VertexInput)continue;
+ +        MTLArgument* argument=[[MTLArgument alloc] initWithInfo:info];[result addObject:argument];[argument release];
+ +    }
+ +    return result;
+@@ -3860,6 +4155,7 @@ new file mode 100644
+ +@end
+ diff --git a/src/Metal/MTLBlitCommandEncoder.mm b/src/Metal/MTLBlitCommandEncoder.mm
+ new file mode 100644
++index 0000000..dc23ae6
+ --- /dev/null
+ +++ b/src/Metal/MTLBlitCommandEncoder.mm
+ @@ -0,0 +1,101 @@
+@@ -3964,72 +4260,3 @@ new file mode 100644
+ +MTL_UNSUPPORTED_CLASS
+ +#endif
+ +@end
+-diff --git a/src/Metal/Metal.mm b/src/Metal/Metal.mm
+-index dfe5174..d9282ad 100644
+---- a/src/Metal/Metal.mm
+-+++ b/src/Metal/Metal.mm
+-@@ -2,6 +2,7 @@
+- // SPDX-License-Identifier: MPL-2.0
+- 
+- #import <Metal/Metal.h>
+-+#import <objc/runtime.h>
+- #if DARLING_METAL_ENABLED
+- #include <indium/indium.hpp>
+- #endif
+-@@ -40,3 +41,56 @@ static void finitMetal(void) {
+- };
+- 
+- #endif
+-+
+-+// darling-lol: counter constants and descriptor classes linked by the current
+-+// Riot Client's Electron (ANGLE). Darling's Metal has no counters, argument
+-+// buffers, indirect command buffers or capture descriptors; a message the
+-+// classes do not implement returns nil or 0 instead of raising.
+-+#import <Foundation/NSInvocation.h>
+-+#import <Foundation/NSMethodSignature.h>
+-+
+-+extern "C" NSString* const MTLCommonCounterSetTimestamp = @"timestamp";
+-+extern "C" NSString* const MTLCommonCounterTimestamp = @"GPUTimestamp";
+-+
+-+static void rclolReturnZero(NSInvocation* invocation)
+-+{
+-+	char zero[64] = {0};
+-+	NSUInteger length = [[invocation methodSignature] methodReturnLength];
+-+	if (length > 0 && length <= sizeof(zero))
+-+		[invocation setReturnValue:zero];
+-+}
+-+
+-+/* One object argument per colon in the selector, so a stub accepts the
+-+ * arguments of the message it answers (a fixed "@@:" made NSInvocation reject
+-+ * setters with "invoked with 3 args, but 2 expected"). */
+-+static NSMethodSignature* rclolStubSignature(SEL sel)
+-+{
+-+	char types[64] = "@@:";
+-+	size_t length = 3;
+-+	for (const char *c = sel_getName(sel); *c != '\0' && length < sizeof(types) - 1; ++c) {
+-+		if (*c == ':')
+-+			types[length++] = '@';
+-+	}
+-+	types[length] = '\0';
+-+	return [NSMethodSignature signatureWithObjCTypes:types];
+-+}
+-+
+-+#define RCLOL_NIL_STUB_CLASS(name) \
+-+	@interface name : NSObject @end \
+-+	@implementation name \
+-+	+ (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { \
+-+		return [super methodSignatureForSelector:sel] ?: rclolStubSignature(sel); \
+-+	} \
+-+	+ (void)forwardInvocation:(NSInvocation*)invocation { rclolReturnZero(invocation); } \
+-+	- (NSMethodSignature*)methodSignatureForSelector:(SEL)sel { \
+-+		return [super methodSignatureForSelector:sel] ?: rclolStubSignature(sel); \
+-+	} \
+-+	- (void)forwardInvocation:(NSInvocation*)invocation { rclolReturnZero(invocation); } \
+-+	@end
+-+
+-+RCLOL_NIL_STUB_CLASS(MTLArgumentDescriptor)
+-+RCLOL_NIL_STUB_CLASS(MTLBlitPassDescriptor)
+-+RCLOL_NIL_STUB_CLASS(MTLCaptureDescriptor)
+-+RCLOL_NIL_STUB_CLASS(MTLCounterSampleBufferDescriptor)
+-+RCLOL_NIL_STUB_CLASS(MTLFunctionConstantValues)
+-+RCLOL_NIL_STUB_CLASS(MTLIndirectCommandBufferDescriptor)
+diff --git a/tools/build-riot-metal-attribute-check.py b/tools/build-riot-metal-attribute-check.py
+new file mode 100755
+index 0000000..686896c
+--- /dev/null
++++ b/tools/build-riot-metal-attribute-check.py
+@@ -0,0 +1,17 @@
++#!/usr/bin/env python3
++"""Build the Metal shader-attribute reflection regression check."""
++from pathlib import Path
++import shlex
++import subprocess
++
++root = Path(__file__).resolve().parent.parent
++flags = {}
++for line in (root / 'build/darling-src/build/src/external/metal/CMakeFiles/Metal.dir/flags.make').read_text().splitlines():
++    if line.startswith('CXX_') and ' = ' in line:
++        key, value = line.split(' = ', 1)
++        flags[key] = shlex.split(value)
++resource = subprocess.check_output(['clang++', '-print-resource-dir'], text=True).strip() + '/include'
++flags['CXX_INCLUDES'] = [resource if x.startswith('/usr/lib/clang/') and x.endswith('/include') else x for x in flags['CXX_INCLUDES']]
++obj = root / 'build/riot-metal-attribute-check.o'
++subprocess.run(['clang++', *flags['CXX_DEFINES'], *flags['CXX_INCLUDES'], *flags['CXX_FLAGS'], '-O2', '-c', str(root / 'tools/riot-metal-attribute-check.mm'), '-o', str(obj)], check=True)
++subprocess.run(['clang++', '-target', 'x86_64-apple-macosx11.0', '-fuse-ld=lld', '-nostdlib', '-isysroot', '@DARLING_SDK@', str(obj), '-lSystem', '-lc++', '-lobjc', '-framework', 'Foundation', str(root / 'build/riot-Metal'), '-o', str(root / 'build/riot-metal-attribute-check')], check=True)
+diff --git a/tools/riot-metal-attribute-check.mm b/tools/riot-metal-attribute-check.mm
+new file mode 100644
+index 0000000..d67f065
+--- /dev/null
++++ b/tools/riot-metal-attribute-check.mm
+@@ -0,0 +1,43 @@
++#import <Metal/Metal.h>
++#import <dispatch/dispatch.h>
++#include <stdio.h>
++#include <stdlib.h>
++#undef require
++
++static void require(bool condition, const char* message) {
++    if (!condition) { fprintf(stderr, "FAIL: %s\n", message); exit(1); }
++}
++
++int main(int argc, char** argv) {
++    @autoreleasepool {
++        require(argc == 2, "expected cubemap metallib path");
++        NSData* bytes = [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:argv[1]]];
++        require(bytes != nil, "read cubemap metallib");
++        dispatch_data_t data = dispatch_data_create(bytes.bytes, bytes.length, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), DISPATCH_DATA_DESTRUCTOR_DEFAULT);
++        NSError* error = nil;
++        id<MTLDevice> device = MTLCreateSystemDefaultDevice();
++        id<MTLLibrary> library = [device newLibraryWithData:data error:&error];
++        dispatch_release(data);
++        require(library != nil && error == nil, "load shader library");
++        id<MTLFunction> vertex = [library newFunctionWithName:@"vertex_reflect"];
++        require(vertex != nil, "find vertex function");
++        NSArray<MTLVertexAttribute*>* attributes = vertex.vertexAttributes;
++        require(vertex.stageInputAttributes.count == 2, "stage input attributes reflected");
++        require(attributes.count == 2, "two active vertex inputs");
++        bool position = false, normal = false;
++        for (MTLVertexAttribute* attribute in attributes) {
++            MTLAttribute* stage = vertex.stageInputAttributes[attribute.attributeIndex];
++            require(stage.attributeIndex == attribute.attributeIndex && stage.attributeType == attribute.attributeType &&
++                    [stage.name isEqualToString:attribute.name] && stage.active, "stage input metadata agrees");
++            require(attribute.active && attribute.attributeType == MTLDataTypeFloat4, "active float4 attribute");
++            if (attribute.attributeIndex == 0) position = [attribute.name isEqualToString:@"position"];
++            else if (attribute.attributeIndex == 1) normal = [attribute.name isEqualToString:@"normal"];
++            else require(false, "unexpected attribute index");
++        }
++        require(position && normal, "indices 0 and 1 reflected");
++        id<MTLFunction> fragment = [library newFunctionWithName:@"fragment_cube_lookup"];
++        require(fragment != nil && fragment.vertexAttributes == nil, "fragment has no vertex attributes");
++        [fragment release]; [vertex release]; [library release];
++        fprintf(stderr, "PASS: vertex shader attributes retain real indices and types\n");
++    }
++}
+diff --git a/upstream/manifest.json b/upstream/manifest.json
+index 2260090..cb17eda 100644
+--- a/upstream/manifest.json
++++ b/upstream/manifest.json
+@@ -263,7 +263,7 @@
+       "revision": "ae20248dc144beab899e38752f5a530f28a0ea56",
+       "repository": "https://github.com/darlinghq/darling-metal.git",
+       "patch": "patches/metal.patch",
+-      "modified_files": 28,
++      "modified_files": 29,
+       "new_files": [
+         "include/Metal/MTLArgument.h",
+         "include/Metal/MTLBlitCommandEncoder.h",
