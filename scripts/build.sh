@@ -45,6 +45,11 @@ if [ "${STEP:-all}" = all ]; then
 	if patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-cs-verify-icu.patch" >/dev/null; then
 		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-cs-verify-icu.patch"
 	fi
+	# Riot Client 143 imports the sandbox_extension_* calls from libSystem (libsystem_sandbox), not only
+	# libsandbox.1.dylib; stubs posted by BaGutti on darling-lol #171, not in any PR yet
+	if patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-sandbox-extensions-143.patch" >/dev/null; then
+		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-sandbox-extensions-143.patch"
+	fi
 fi
 if [ "${STEP:-all}" = all ] || [ "$STEP" = compile ]; then
 	run "cmake -S build/darling-src -B build/darling-src/build -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE= -DTARGET_i386=OFF \

@@ -1,0 +1,34 @@
+--- a/src/sandbox/sandbox.c
++++ b/src/sandbox/sandbox.c
+@@ -226,3 +226,31 @@
+ {
+ 	return 0;
+ }
++
++/* darling-lol: SeatbeltExtensions token family, same behaviour as libsandbox.1.dylib.
++ * Electron 43 as shipped by Riot Client 143 is linked against an SDK whose libSystem
++ * re-exports these from libsystem_sandbox, so its two-level imports name libSystem and
++ * never reach libsandbox. No enforcement exists: issue a dummy token, accept any
++ * non-NULL one, and treat release as a no-op. (BaGutti, darling-lol #171) */
++char *sandbox_extension_issue_file(const char *extension_class, const char *path, uint32_t flags)
++{
++	(void)extension_class; (void)path; (void)flags;
++	return strdup("darling-lol-stub");
++}
++
++char *sandbox_extension_issue_mach(const char *extension_class, const char *name, uint32_t flags)
++{
++	(void)extension_class; (void)name; (void)flags;
++	return strdup("darling-lol-stub");
++}
++
++int64_t sandbox_extension_consume(const char *token)
++{
++	return token != NULL;
++}
++
++int sandbox_extension_release(int64_t handle)
++{
++	(void)handle;
++	return 0;
++}
