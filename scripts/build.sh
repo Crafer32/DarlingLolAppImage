@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds the darling-lol AppImage from scratch in a rootless podman container.
 #   scripts/build.sh            full build (sources ~5 GB, build ~1-2 h)
+#   STEP=compile scripts/build.sh    resume at the Darling compile (sources already fetched and patched)
 #   STEP=appimage scripts/build.sh   only re-assemble the AppImage
 # Needs: podman, ~60 GB free, network. The container uses Ubuntu 24.04 (glibc 2.39) + LLVM 23,
 # so the result runs on any x86-64 distro with glibc >= 2.39.
@@ -40,6 +41,12 @@ if [ "${STEP:-all}" = all ]; then
 	else
 		echo "darling-window-drag.patch does not apply (darling-lol has native window drag): skipped"
 	fi
+	# darlingserver's cs_verify.cpp includes libxml2 (and so ICU's C++ templates) inside extern "C"
+	if patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-cs-verify-icu.patch" >/dev/null; then
+		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-cs-verify-icu.patch"
+	fi
+fi
+if [ "${STEP:-all}" = all ] || [ "$STEP" = compile ]; then
 	run "cmake -S build/darling-src -B build/darling-src/build -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE= -DTARGET_i386=OFF \
 		-DCMAKE_INSTALL_PREFIX=/usr/local -DENABLE_METAL=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
 		-DCMAKE_C_FLAGS='-O3 -march=x86-64-v2 -mtune=generic -pipe' -DCMAKE_CXX_FLAGS='-O3 -march=x86-64-v2 -mtune=generic -pipe' \

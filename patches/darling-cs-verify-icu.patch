@@ -1,0 +1,13 @@
+--- a/src/external/darlingserver/src/cs_verify.cpp
++++ b/src/external/darlingserver/src/cs_verify.cpp
+@@ -28,6 +28,10 @@
+ #include <mutex>
+ #include <vector>
+ 
++// libxml2 pulls in ICU, whose headers declare C++ templates: include it before the extern "C" block
++#include <libxml/parser.h>
++#include <libxml/tree.h>
++
+ extern "C" {
+ #include "dc_codesign.h"
+ #include <darlingserver/dc_entitlements.h>
