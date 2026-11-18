@@ -8,9 +8,10 @@
 set -eu
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 WORK=${WORK:-$REPO/work}
-DARLING_LOL_REF=${DARLING_LOL_REF:-cf1fc55}
-# open upstream pull requests applied on top, in this order (diffs in patches/upstream-prs/, each on top of the previous)
-UPSTREAM_PRS=${UPSTREAM_PRS-171 175 176 188 173 161 185 186 189 182 188-manifest}
+DARLING_LOL_REF=${DARLING_LOL_REF:-73a43cd}
+# open upstream pull requests applied on top, in this order (diffs in patches/upstream-prs/, each on top of the previous);
+# none since 1.6: all the ones 1.5 needed are merged (the 1.5 diffs are in patches/old/)
+UPSTREAM_PRS=${UPSTREAM_PRS-}
 JOBS=${JOBS:-$(nproc)}
 IMAGE=darling-lol-appimage-build:noble
 mkdir -p "$WORK" "$REPO/release"
@@ -23,7 +24,10 @@ mkdir -p "$WORK/usr-local"
 if [ "${STEP:-all}" = all ]; then
 	[ -d "$WORK/darling-lol" ] || git clone https://github.com/lucannez64/darling-lol.git "$WORK/darling-lol"
 	git -C "$WORK/darling-lol" checkout -q "$DARLING_LOL_REF"
-	git -C "$WORK/darling-lol" apply "$REPO/patches/darling-lol-tools-appimage.patch"
+	# portable build: darling-lol's tools compile with -march=native, which would only run on CPUs like the builder's
+	grep -rlZ -e '-march=native' "$WORK/darling-lol/tools" | xargs -0r sed -i 's/-march=native/-march=x86-64-v2/g'
+	# the X11 transport library path is read at run time (the AppImage mounts at a different path each run)
+	git -C "$WORK/darling-lol" apply "$REPO/patches/darling-lol-xshm-env.patch"
 	for pr in $UPSTREAM_PRS; do
 		git -C "$WORK/darling-lol" apply "$REPO/patches/upstream-prs/pr$pr.diff"
 		echo "applied upstream PR #$pr"
@@ -46,8 +50,10 @@ if [ "${STEP:-all}" = all ]; then
 		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-cs-verify-icu.patch"
 	fi
 	# Riot Client 143 imports the sandbox_extension_* calls from libSystem (libsystem_sandbox), not only
-	# libsandbox.1.dylib; stubs posted by BaGutti on darling-lol #171, not in any PR yet
-	if patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-sandbox-extensions-143.patch" >/dev/null; then
+	# libsandbox.1.dylib; stubs posted by BaGutti on darling-lol #171. darling-lol >= 73a43cd has them
+	# (the patch still applies there, since it only appends, and would define them twice)
+	if ! grep -q sandbox_extension_issue_file "$WORK/darling-lol/build/darling-src/src/sandbox/sandbox.c" &&
+		patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-sandbox-extensions-143.patch" >/dev/null; then
 		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-sandbox-extensions-143.patch"
 	fi
 fi
