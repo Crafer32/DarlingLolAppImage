@@ -8,7 +8,7 @@
 set -eu
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 WORK=${WORK:-$REPO/work}
-DARLING_LOL_REF=${DARLING_LOL_REF:-73a43cd}
+DARLING_LOL_REF=${DARLING_LOL_REF:-c4f0533}
 # open upstream pull requests applied on top, in this order (diffs in patches/upstream-prs/, each on top of the previous);
 # none since 1.6: all the ones 1.5 needed are merged (the 1.5 diffs are in patches/old/)
 UPSTREAM_PRS=${UPSTREAM_PRS-}
