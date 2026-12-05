@@ -44,6 +44,9 @@ def main(appimage):
         subprocess.run([os.path.abspath(appimage), "--appimage-extract"], cwd=tmp,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
         root = os.path.join(tmp, "squashfs-root")
+        payload = os.path.join(root, "payload.tar.xz")
+        if os.path.exists(payload):  # usr/ packed as xz (see scripts/build.sh)
+            subprocess.run(["tar", "-C", os.path.join(root, "usr"), "-xJf", payload], check=True)
         share = os.path.join(root, "usr/share/darling-lol")
         bundle = os.path.join(root, "usr/libexec/darling/usr/lib/host-bundle")
 

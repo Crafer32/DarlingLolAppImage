@@ -95,6 +95,19 @@ if [ ! -f "$RT/.complete" ]; then
 	note "First run of $VERSION: unpacking the runtime (one time, about a minute)..."
 	rm -rf "$RT.partial"
 	mkdir -p "$RT.partial"
+	if [ -f "$APPDIR/payload.tar.xz" ]; then
+		# usr/ travels as one xz -9e tarball (the AppImage runtime can only read zstd/zlib squashfs, and
+		# everything is unpacked here anyway); python3's lzma does it, tar -xJ if python lacks lzma
+		python3 - "$APPDIR/payload.tar.xz" "$RT.partial" <<'PY' || tar -C "$RT.partial" -xJf "$APPDIR/payload.tar.xz" ||
+import sys, tarfile
+with tarfile.open(sys.argv[1], "r:xz") as t:
+    try:
+        t.extractall(sys.argv[2], filter="fully_trusted")
+    except TypeError:
+        t.extractall(sys.argv[2])
+PY
+			die "Could not unpack the runtime (needs python3 with lzma, or xz)."
+	fi
 	cp -a "$APPDIR/usr/." "$RT.partial/"
 	touch "$RT.partial/.complete"
 	rm -rf "$RT"
