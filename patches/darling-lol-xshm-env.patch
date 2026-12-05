@@ -1,0 +1,17 @@
+diff --git a/tools/m58f299-native-wrapper.c b/tools/m58f299-native-wrapper.c
+index bc0a19c..6033f4d 100644
+--- a/tools/m58f299-native-wrapper.c
++++ b/tools/m58f299-native-wrapper.c
+@@ -5,8 +5,11 @@ extern struct elf_calls *_elfcalls;
+ #error DARLING_XSHM_HOST_LIBRARY must name the native transport library
+ #endif
+ static void *handle;
++extern char *getenv(const char *);
+ __attribute__((constructor)) static void loadTransport(void) {
+-  handle = _elfcalls->dlopen_fatal(DARLING_XSHM_HOST_LIBRARY);
++  /* A relocatable install (AppImage) passes the host path at run time. */
++  const char *path = getenv("DARLING_XSHM_HOST_LIBRARY");
++  handle = _elfcalls->dlopen_fatal(path && path[0] == '/' ? path : DARLING_XSHM_HOST_LIBRARY);
+ }
+ void *DarlingXShmGetCreate(void) {
+   return _elfcalls->dlsym_fatal(handle, "DarlingXShmCreate");

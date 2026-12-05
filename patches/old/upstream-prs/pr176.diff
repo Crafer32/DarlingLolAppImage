@@ -1,0 +1,71 @@
+diff --git a/scripts/install-runtime.sh b/scripts/install-runtime.sh
+index a272717..776193d 100755
+--- a/scripts/install-runtime.sh
++++ b/scripts/install-runtime.sh
+@@ -45,12 +45,19 @@ if [ -f build/runtime/tools/build-riot-libs-runtime.sh ]; then
+   python3 build/runtime/tools/install-riot-libs-runtime.py
+ fi
+ python3 build/runtime/tools/install-darling-system-profiler.py
++# Riot Client 142 (Electron 43) hard-links QuickLookUI, MediaPlayer, CoreML, CoreHaptics and
++# Accessibility; without these stubs in RuntimeFrameworks dyld aborts before the first window.
++python3 tools/build-riot-electron43-frameworks.py --install
+ # Every guest process loads these overlays; refuse a set the compiler broke (check-darwin-tlv-calls.py).
+ python3 build/runtime/tools/validate-riot-runtime.py
+ # Sign the installed runtime and populate the local trust store. The base SDK
+ # is signed only when this process can actually write it; the per-user
+ # RuntimeLibraries/RuntimeFrameworks overlays are always signed.
+ if [ -x "$repo/tools/sign-darling-runtime.sh" ]; then
++  if [ ! -x "$repo/tools/dc-codesign/dc-codesign" ]; then
++    make -s -C "$repo/tools/dc-codesign" dc-codesign || \
++      echo 'dc-codesign did not build (it needs the OpenSSL headers)' >&2
++  fi
+   sign_args="--prefix --quiet"
+   if [ -w /usr/local/libexec/darling ]; then
+     sign_args="--sdk $sign_args"
+diff --git a/tests/test_install_runtime_frameworks.py b/tests/test_install_runtime_frameworks.py
+new file mode 100644
+index 0000000..3cf0be0
+--- /dev/null
++++ b/tests/test_install_runtime_frameworks.py
+@@ -0,0 +1,28 @@
++"""install-runtime.sh installs the Electron 43 framework stubs and builds dc-codesign (#174)."""
++from pathlib import Path
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++class InstallRuntimeFrameworkTests(unittest.TestCase):
++    def setUp(self):
++        self.script = (ROOT / 'scripts/install-runtime.sh').read_text()
++
++    def test_frameworks_are_installed_before_validation_and_signing(self):
++        install = self.script.index('tools/build-riot-electron43-frameworks.py --install')
++        self.assertLess(install, self.script.index('validate-riot-runtime.py'))
++        self.assertLess(install, self.script.index('sign-darling-runtime.sh" $sign_args'))
++
++    def test_dc_codesign_is_built_before_signing(self):
++        build = self.script.index('make -s -C "$repo/tools/dc-codesign" dc-codesign')
++        self.assertLess(build, self.script.index('sign-darling-runtime.sh" $sign_args'))
++        self.assertTrue((ROOT / 'tools/dc-codesign/Makefile').is_file())
++
++    def test_signing_hint_names_the_real_makefile(self):
++        sign = (ROOT / 'tools/sign-darling-runtime.sh').read_text()
++        self.assertIn('make -C $here/dc-codesign', sign)
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/sign-darling-runtime.sh b/tools/sign-darling-runtime.sh
+index 5b52103..0b42495 100755
+--- a/tools/sign-darling-runtime.sh
++++ b/tools/sign-darling-runtime.sh
+@@ -95,7 +95,7 @@ fi
+ 
+ if [ ! -f "$DCC" ] || [ ! -x "$DCC" ]; then
+ 	echo "sign-darling-runtime.sh: dc-codesign not built at $DCC" >&2
+-	echo "  run: make -C $here" >&2
++	echo "  run: make -C $here/dc-codesign" >&2
+ 	exit 2
+ fi
+ if [ -z "$RCODESIGN" ] || [ ! -x "$RCODESIGN" ]; then

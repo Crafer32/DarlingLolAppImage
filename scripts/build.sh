@@ -1,14 +1,16 @@
 #!/bin/sh
 # Builds the darling-lol AppImage from scratch in a rootless podman container.
 #   scripts/build.sh            full build (sources ~5 GB, build ~1-2 h)
+#   STEP=compile scripts/build.sh    resume at the Darling compile (sources already fetched and patched)
 #   STEP=appimage scripts/build.sh   only re-assemble the AppImage
 # Needs: podman, ~60 GB free, network. The container uses Ubuntu 24.04 (glibc 2.39) + LLVM 23,
 # so the result runs on any x86-64 distro with glibc >= 2.39.
 set -eu
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 WORK=${WORK:-$REPO/work}
-DARLING_LOL_REF=${DARLING_LOL_REF:-2a1150f}
-# open upstream pull requests applied on top (diffs in patches/upstream-prs/); #105 and #107 are merged
+DARLING_LOL_REF=${DARLING_LOL_REF:-7b033e2}
+# open upstream pull requests applied on top, in this order (diffs in patches/upstream-prs/, each on top of the previous);
+# none since 1.6: all the ones 1.5 needed are merged (the 1.5 diffs are in patches/old/)
 UPSTREAM_PRS=${UPSTREAM_PRS-}
 JOBS=${JOBS:-$(nproc)}
 IMAGE=darling-lol-appimage-build:noble
@@ -22,28 +24,40 @@ mkdir -p "$WORK/usr-local"
 if [ "${STEP:-all}" = all ]; then
 	[ -d "$WORK/darling-lol" ] || git clone https://github.com/lucannez64/darling-lol.git "$WORK/darling-lol"
 	git -C "$WORK/darling-lol" checkout -q "$DARLING_LOL_REF"
-	git -C "$WORK/darling-lol" apply "$REPO/patches/darling-lol-tools-appimage.patch"
+	# portable build: darling-lol's tools compile with -march=native, which would only run on CPUs like the builder's
+	grep -rlZ -e '-march=native' "$WORK/darling-lol/tools" | xargs -0r sed -i 's/-march=native/-march=x86-64-v2/g'
+	# the X11 transport library path is read at run time (the AppImage mounts at a different path each run)
+	git -C "$WORK/darling-lol" apply "$REPO/patches/darling-lol-xshm-env.patch"
 	for pr in $UPSTREAM_PRS; do
 		git -C "$WORK/darling-lol" apply "$REPO/patches/upstream-prs/pr$pr.diff"
 		echo "applied upstream PR #$pr"
 	done
 	run 'git lfs install --skip-repo >/dev/null; python3 scripts/configure.py --guest-user lol --prefix /build/prefix && python3 scripts/prepare.py'
 	run 'sh /repo/scripts/build-ffmpeg.sh'
-	git -C "$WORK/darling-lol/build/darling-src" apply "$REPO/patches/darling-rootless.patch"
-	# darlingserver includes libxml inside extern "C"; with an ICU-enabled libxml2 (Ubuntu) that breaks the build
-	if git -C "$WORK/darling-lol/build/darling-src" apply --check "$REPO/patches/darling-libxml-icu.patch" >/dev/null 2>&1; then
-		git -C "$WORK/darling-lol/build/darling-src" apply "$REPO/patches/darling-libxml-icu.patch"
-	fi
+	patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-rootless.patch"
 	# soft FD limit fallback; darling-lol PR #107 makes the same change, so skip it when that's in
-	if git -C "$WORK/darling-lol/build/darling-src" apply --check "$REPO/patches/darling-rootless-fdlimit.patch" >/dev/null 2>&1; then
-		git -C "$WORK/darling-lol/build/darling-src" apply "$REPO/patches/darling-rootless-fdlimit.patch"
+	if patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-rootless-fdlimit.patch" >/dev/null; then
+		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-rootless-fdlimit.patch"
 	fi
 	# darling-lol >= 6505ecf drags client-drawn windows natively (#87); keep ours only for older refs
-	if git -C "$WORK/darling-lol/build/darling-src" apply --check "$REPO/patches/darling-window-drag.patch" >/dev/null 2>&1; then
-		git -C "$WORK/darling-lol/build/darling-src" apply "$REPO/patches/darling-window-drag.patch"
+	if patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-window-drag.patch" >/dev/null; then
+		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-window-drag.patch"
 	else
 		echo "darling-window-drag.patch does not apply (darling-lol has native window drag): skipped"
 	fi
+	# darlingserver's cs_verify.cpp includes libxml2 (and so ICU's C++ templates) inside extern "C"
+	if patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-cs-verify-icu.patch" >/dev/null; then
+		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-cs-verify-icu.patch"
+	fi
+	# Riot Client 143 imports the sandbox_extension_* calls from libSystem (libsystem_sandbox), not only
+	# libsandbox.1.dylib; stubs posted by BaGutti on darling-lol #171. darling-lol >= 73a43cd has them
+	# (the patch still applies there, since it only appends, and would define them twice)
+	if ! grep -q sandbox_extension_issue_file "$WORK/darling-lol/build/darling-src/src/sandbox/sandbox.c" &&
+		patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-sandbox-extensions-143.patch" >/dev/null; then
+		patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-sandbox-extensions-143.patch"
+	fi
+fi
+if [ "${STEP:-all}" = all ] || [ "$STEP" = compile ]; then
 	run "cmake -S build/darling-src -B build/darling-src/build -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE= -DTARGET_i386=OFF \
 		-DCMAKE_INSTALL_PREFIX=/usr/local -DENABLE_METAL=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
 		-DCMAKE_C_FLAGS='-O3 -march=x86-64-v2 -mtune=generic -pipe' -DCMAKE_CXX_FLAGS='-O3 -march=x86-64-v2 -mtune=generic -pipe' \

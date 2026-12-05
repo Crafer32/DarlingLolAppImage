@@ -1,0 +1,655 @@
+diff --git a/docs/security/SIP_AMFI_IMPLEMENTATION_PLAN.md b/docs/security/SIP_AMFI_IMPLEMENTATION_PLAN.md
+index caf3533..df0c21d 100644
+--- a/docs/security/SIP_AMFI_IMPLEMENTATION_PLAN.md
++++ b/docs/security/SIP_AMFI_IMPLEMENTATION_PLAN.md
+@@ -590,8 +590,11 @@ in `tests/security/fixtures/README.md`:
+   `SET_ACTIVE_CONFIG` is not implemented. `openat` (write/create/truncate/
+   append), `unlinkat`, `mkdirat`, `renameat`, `fchmodat`/`fchmod`,
+   `fchownat`/`fchown`/`lchown`, `utimes`/`futimes`, `setxattr`/`fsetxattr`,
+-  `truncate`/`ftruncate`, `linkat`, `symlinkat`, `rmdir` and writable
+-  shared (`MAP_SHARED`) file-backed `mmap` call a shared path/fd policy. The
++  `removexattr`/`fremovexattr`, `chmod_extended`/`fchmod_extended`,
++  `setattrlist`/`fsetattrlist`/`setattrlistat` (times and access mask only),
++  `mkfifo`/`mknod`, `truncate`/`ftruncate`, `linkat`, `symlinkat`, `rmdir`
++  and writable shared (`MAP_SHARED`) file-backed `mmap` call a shared
++  path/fd policy. The
+   policy allows
+   `/usr/local` and rejects resolved `/System`, `/bin`, `/sbin`, `/usr`,
+   `/private/etc`, `/private/var/db` and `/Library/Apple` paths. Protected
+diff --git a/patches/xnu.patch b/patches/xnu.patch
+index f0404f3..8d4b259 100644
+--- a/patches/xnu.patch
++++ b/patches/xnu.patch
+@@ -4512,6 +4512,29 @@ index 1098510..1741d5a 100644
+ +	    buf->f_mntfromname, sizeof(buf->f_mntfromname));
+  	return 0;
+  }
++diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/mkfifo.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/mkfifo.c
++index fc2cdb7..9bc58e6 100644
++--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/mkfifo.c
+++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/mkfifo.c
++@@ -7,6 +7,7 @@
++ #include <darling/emulation/conversion/errno.h>
++ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+++#include <darling/emulation/xnu_syscall/bsd/impl/misc/sip.h>
++ #include <darling/emulation/linux_premigration/vchroot_expand.h>
++ #include <darling/emulation/other/mach/lkm.h>
++ 
++@@ -29,6 +30,10 @@ long sys_mkfifo(const char* path, unsigned int mode)
++ 	if (ret < 0)
++ 		return errno_linux_to_bsd(ret);
++ 
+++	ret = dc_sip_check_write(vc.path);
+++	if (ret != 0)
+++		return ret;
+++
++ 	#if defined(__NR_mknod)
++ 		ret = LINUX_SYSCALL(__NR_mknod, vc.path, mode | LINUX_S_IFIFO, 0);
++ 	#else
+ diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
+ index a6a5162..2155dc4 100644
+ --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/statfs.c
+@@ -4755,6 +4778,29 @@ index be89afd..96bc339 100644
+  	ret = LINUX_SYSCALL(__NR_gettimeofday, &ltv, tz);
+  	if (ret < 0)
+  	{
++diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/chmod_extended.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/chmod_extended.c
++index e2c5634..9dfdac8 100644
++--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/chmod_extended.c
+++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/chmod_extended.c
++@@ -4,6 +4,7 @@
++ #include <darling/emulation/conversion/errno.h>
++ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+++#include <darling/emulation/xnu_syscall/bsd/impl/misc/sip.h>
++ #include <darling/emulation/linux_premigration/vchroot_expand.h>
++ 
++ long sys_chmod_extended(const char* path, int uid, int gid, int mode, void* xsec)
++@@ -19,6 +20,10 @@ long sys_chmod_extended(const char* path, int uid, int gid, int mode, void* xsec
++ 	if (ret < 0)
++ 		return errno_linux_to_bsd(ret);
++ 
+++	ret = dc_sip_check_write(vc.path);
+++	if (ret != 0)
+++		return ret;
+++
++ 	#if defined(__NR_chmod)
++ 		ret = LINUX_SYSCALL(__NR_chmod, vc.path, mode);
++ 	#else
+ diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+ index 6fad87f..e77e786 100644
+ --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/close.c
+@@ -4776,6 +4822,52 @@ index 6fad87f..e77e786 100644
+  	if (ret < 0)
+  		ret = errno_linux_to_bsd(ret);
+  	else
++diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c
++index 87f0d90..8abba57 100644
++--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c
+++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c
++@@ -5,6 +5,7 @@
++ 
++ #include <darling/emulation/common/base.h>
++ #include <darling/emulation/conversion/errno.h>
+++#include <darling/emulation/xnu_syscall/bsd/impl/misc/sip.h>
++ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++ 
++ long sys_fchmod_extended(int fd, int uid, int gid, int mode, void* xsec)
++@@ -16,6 +17,10 @@ long sys_fchmod_extended(int fd, int uid, int gid, int mode, void* xsec)
++ 		return 0;
++ 	}
++ 
+++	ret = dc_sip_check_fd(fd);
+++	if (ret != 0)
+++		return ret;
+++
++ 	ret = LINUX_SYSCALL2(__NR_fchmod, fd, mode);
++ 	if (ret < 0)
++ 		return errno_linux_to_bsd(ret);
++diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/mknod.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/mknod.c
++index 8ae6ae0..08f95f3 100644
++--- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/mknod.c
+++++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/mknod.c
++@@ -6,6 +6,7 @@
++ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++ #include <darling/emulation/linux_premigration/vchroot_expand.h>
++ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+++#include <darling/emulation/xnu_syscall/bsd/impl/misc/sip.h>
++ 
++ long sys_mknod(const char* path, int mode, int dev)
++ {
++@@ -21,6 +22,10 @@ long sys_mknod(const char* path, int mode, int dev)
++ 	if (ret < 0)
++ 		return errno_linux_to_bsd(ret);
++ 
+++	ret = dc_sip_check_write(vc.path);
+++	if (ret != 0)
+++		return ret;
+++
++ 	#if defined(__NR_mknod)
++ 		ret = LINUX_SYSCALL(__NR_mknod, vc.path, mode, dev);
++ 	#else
+ diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
+ index bafb315..1e8dd67 100644
+ --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
+@@ -4798,6 +4890,37 @@ index bafb315..1e8dd67 100644
+  	if (ret < 0)
+  	{
+  		// When the slave side of a PTY is closed, Linux produces -EIO on the master side.
++diff --git a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c
++index 543b8cf..afc3970 100644
++--- a/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c
+++++ b/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c
++@@ -4,6 +4,7 @@
++ #include <darling/emulation/common/base.h>
++ #include <darling/emulation/conversion/errno.h>
++ #include <darling/emulation/conversion/common_at.h>
+++#include <darling/emulation/xnu_syscall/bsd/impl/misc/sip.h>
++ #include <darling/emulation/linux_premigration/vchroot_expand.h>
++ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++ 
++@@ -82,6 +83,18 @@ struct xnu_attrlist* alist, void *attributeBuffer, __SIZE_TYPE__ bufferSize, uns
++ 	if ((alist->forkattr & FORK_SUPPORTED) != alist->forkattr)
++ 		return -EINVAL;
++ 
+++	/* Times and the access mask mutate the inode; refuse protected files
+++	 * before the first write, like utimes() and fchmodat() already do. */
+++	if (alist->commonattr & COMMON_SUPPORTED) {
+++#if HAS_PATH
+++		rv = dc_sip_check_write(vc.path);
+++#else
+++		rv = dc_sip_check_fd(fd);
+++#endif
+++		if (rv != 0)
+++			return rv;
+++	}
+++
++ 	next = (char*) attributeBuffer;
++ 
++ 	if (alist->commonattr & ATTR_CMN_CRTIME)
+ diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetxattr.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetxattr.c
+ index 6dca738..3d864d2 100644
+ --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fgetxattr.c
+@@ -4828,14 +4951,15 @@ index 6dca738..3d864d2 100644
+  	return ret;
+  }
+ diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fremovexattr.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fremovexattr.c
+-index adaff44..eb445fe 100644
++index adaff44..009b437 100644
+ --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fremovexattr.c
+ +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/fremovexattr.c
+-@@ -2,16 +2,19 @@
++@@ -2,16 +2,24 @@
+  
+  #include <darling/emulation/common/base.h>
+  #include <darling/emulation/conversion/errno.h>
+ +#include <darling/emulation/conversion/xattr/name.h>
+++#include <darling/emulation/xnu_syscall/bsd/impl/misc/sip.h>
+  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+  
+  long sys_fremovexattr(int fd, const char* name, int options)
+@@ -4843,6 +4967,10 @@ index adaff44..eb445fe 100644
+  	int ret;
+ +	char linux_name[1024];
+  
+++	ret = dc_sip_check_fd(fd);
+++	if (ret != 0)
+++		return ret;
+++
+ +	name = xattr_name_to_linux(name, linux_name, sizeof(linux_name));
+  	ret = LINUX_SYSCALL(__NR_fremovexattr, fd, name);
+  
+@@ -4989,47 +5117,53 @@ index f4740ec..bc88090 100644
+  	return ret;
+  }
+ diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c
+-index 628a4f7..705b845 100644
++index 628a4f7..5b75aa6 100644
+ --- a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c
+ +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/removexattr.c
+-@@ -2,6 +2,9 @@
++@@ -2,6 +2,10 @@
+  
+  #include <darling/emulation/common/base.h>
+  #include <darling/emulation/conversion/errno.h>
+ +#include <darling/emulation/conversion/xattr/name.h>
+++#include <darling/emulation/xnu_syscall/bsd/impl/misc/sip.h>
+ +#include <darling/emulation/linux_premigration/vchroot_expand.h>
+ +#include <darling/emulation/common/bsdthread/per_thread_wd.h>
+  #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+  
+  #define XATTR_NOFOLLOW	1
+-@@ -9,14 +12,26 @@
++@@ -9,14 +13,30 @@
+  long sys_removexattr(const char* path, const char* name, int options)
+  {
+  	int ret;
+ +	char linux_name[1024];
+-+
++ 
++-	if (options & XATTR_NOFOLLOW)
++-		ret = LINUX_SYSCALL(__NR_lremovexattr, path, name);
++-	else
++-		ret = LINUX_SYSCALL(__NR_removexattr, path, name);
+ +	struct vchroot_expand_args vc;
+ +	vc.flags = (options & XATTR_NOFOLLOW) ? 0 : VCHROOT_FOLLOW;
+ +	vc.dfd = get_perthread_wd();
+-+
++ 
+ +	strcpy(vc.path, path);
+ +	ret = vchroot_expand(&vc);
+-+	if (ret < 0)
+-+		return errno_linux_to_bsd(ret);
++ 	if (ret < 0)
++ 		return errno_linux_to_bsd(ret);
++ 
+++	ret = dc_sip_check_write(vc.path);
+++	if (ret != 0)
+++		return ret;
+ +
+ +	name = xattr_name_to_linux(name, linux_name, sizeof(linux_name));
+- 
+- 	if (options & XATTR_NOFOLLOW)
+--		ret = LINUX_SYSCALL(__NR_lremovexattr, path, name);
+++
+++	if (options & XATTR_NOFOLLOW)
+ +		ret = LINUX_SYSCALL(__NR_lremovexattr, vc.path, name);
+- 	else
+--		ret = LINUX_SYSCALL(__NR_removexattr, path, name);
+++	else
+ +		ret = LINUX_SYSCALL(__NR_removexattr, vc.path, name);
+- 
+- 	if (ret < 0)
+--		return errno_linux_to_bsd(ret);
+++
+++	if (ret < 0)
+ +		return xattr_errno_to_bsd(ret);
+- 
+++
+  	return ret;
+  }
+ diff --git a/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/xattr/setxattr.c
+@@ -7132,7 +7266,7 @@ new file mode 100644
+ index 0000000..f7b2428
+ --- /dev/null
+ +++ b/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sip.c
+-@@ -0,0 +1,308 @@
++@@ -0,0 +1,312 @@
+ +#include <darling/emulation/xnu_syscall/bsd/impl/misc/sip.h>
+ +
+ +#include <errno.h>
+@@ -7337,7 +7471,8 @@ index 0000000..f7b2428
+ +
+ +int dc_sip_check_fd(int fd) {
+ +	struct linux_stat st;
+-+	struct vchroot_fdpath_args args = { .fd = fd, .maxlen = sizeof(args.path) };
+++	char path[4096];
+++	struct vchroot_fdpath_args args = { .fd = fd, .path = path, .maxlen = sizeof(path) };
+ +	uint64_t dev = 0, ino = 0;
+ +	int check;
+ +
+@@ -7349,7 +7484,10 @@ index 0000000..f7b2428
+ +		if (sip_inode_is_protected(dev, ino))
+ +			return -EPERM;
+ +	}
+-+	if (vchroot_fdpath(&args) != 0)
+++	check = vchroot_fdpath(&args);
+++	if (check == -ENAMETOOLONG)
+++		return -EPERM;
+++	if (check != 0)
+ +		return 0;
+ +	check = dc_sip_check_guest_write(args.path);
+ +	if (check != 0 && dev != 0)
+diff --git a/tests/test_security_host.py b/tests/test_security_host.py
+index 00a21e1..a34e1c6 100644
+--- a/tests/test_security_host.py
++++ b/tests/test_security_host.py
+@@ -120,3 +120,90 @@ static int sip_stat_inode(const char *path, uint64_t *dev, uint64_t *ino) {
+ '''
+             result = self.compile_run(code)
+             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
++
++    def test_fd_check_passes_a_real_buffer_and_refuses_truncation(self):
++        source = added_file('patches/xnu.patch',
++                            'darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/sip.c')
++        preamble = r'''
++#include <assert.h>
++#include <errno.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++
++struct linux_stat { unsigned long st_dev; unsigned long st_ino; };
++struct vchroot_fdpath_args { int fd; char* path; unsigned int maxlen; };
++
++static int enabled;
++static int fdpath_mode;      /* 0 resolves, 1 ENAMETOOLONG, 2 EBADF */
++static int write_result;
++static int fdpath_calls;
++static char* seen_path;
++static unsigned int seen_maxlen;
++
++static int dc_sip_enabled(void) { return enabled; }
++static int sip_inode_is_protected(uint64_t dev, uint64_t ino) {
++ (void)dev; (void)ino; return 0;
++}
++static void sip_inode_remember(uint64_t dev, uint64_t ino) { (void)dev; (void)ino; }
++#define __NR_fstat 5
++#define LINUX_SYSCALL(nr, ...) ((void)(nr), -1)
++
++/* Mirrors vchroot_userspace.c: it writes through args->path and reports
++ * -ENAMETOOLONG when the capacity is too small for the resolved path. */
++static int vchroot_fdpath(struct vchroot_fdpath_args* args) {
++ const char* resolved = "/System/Library/private";
++ ++fdpath_calls;
++ seen_path = args->path;
++ seen_maxlen = args->maxlen;
++ if (args->path == NULL)
++  return -1;
++ if (fdpath_mode == 1)
++  return -ENAMETOOLONG;
++ if (fdpath_mode == 2)
++  return -EBADF;
++ if (args->maxlen <= strlen(resolved))
++  return -ENAMETOOLONG;
++ strcpy(args->path, resolved);
++ return 0;
++}
++static int dc_sip_check_guest_write(const char* path) {
++ assert(path != NULL);
++ return write_result;
++}
++'''
++        code = preamble + function(source, 'dc_sip_check_fd') + r'''
++int main(void) {
++ /* SIP off never resolves a descriptor. */
++ enabled = 0;
++ assert(dc_sip_check_fd(3) == 0);
++ assert(fdpath_calls == 0);
++
++ /* A protected fd path is refused, using a caller-owned buffer of the full
++  * resolved-path capacity. */
++ enabled = 1;
++ write_result = -EPERM;
++ assert(dc_sip_check_fd(3) == -EPERM);
++ assert(fdpath_calls == 1);
++ assert(seen_path != NULL);
++ assert(seen_maxlen >= 4096);
++
++ /* A path that does not fit is an unresolvable fd, not a clean check: before
++  * this fix the helper treated every resolver error as success. */
++ fdpath_mode = 1;
++ write_result = 0;
++ assert(dc_sip_check_fd(4) == -EPERM);
++ assert(seen_path != NULL && seen_maxlen >= 4096);
++
++ /* Any other resolver error still falls back to the inode check. */
++ fdpath_mode = 2;
++ assert(dc_sip_check_fd(5) == 0);
++
++ fdpath_mode = 0;
++ assert(dc_sip_check_fd(6) == 0);
++ puts("PASS fd SIP checks resolve through a real buffer and refuse truncation");
++}
++'''
++        result = self.compile_run(code)
++        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+diff --git a/tests/test_sip_m7_gates.py b/tests/test_sip_m7_gates.py
+new file mode 100644
+index 0000000..0e39554
+--- /dev/null
++++ b/tests/test_sip_m7_gates.py
+@@ -0,0 +1,251 @@
++"""M7 SIP gates: every mutating wrapper must consult the protected-path check."""
++from pathlib import Path
++import re
++import shutil
++import unittest
++
++import test_runtime_compatibility as sources
++
++ROOT = Path(__file__).resolve().parents[1]
++BASE = 'darling/src/libsystem_kernel/emulation/'
++
++# Wrapper file -> check it has to call before touching the file.
++GATED = {
++    BASE + 'src/xnu_syscall/bsd/impl/xattr/removexattr.c': 'dc_sip_check_write',
++    BASE + 'src/xnu_syscall/bsd/impl/xattr/fremovexattr.c': 'dc_sip_check_fd',
++    BASE + 'src/xnu_syscall/bsd/impl/unistd/chmod_extended.c': 'dc_sip_check_write',
++    BASE + 'src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c': 'dc_sip_check_fd',
++    BASE + 'include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c': 'dc_sip_check_',
++    BASE + 'src/xnu_syscall/bsd/impl/stat/mkfifo.c': 'dc_sip_check_write',
++    BASE + 'src/xnu_syscall/bsd/impl/unistd/mknod.c': 'dc_sip_check_write',
++}
++
++STUBS = r'''
++#include <assert.h>
++#include <errno.h>
++#include <stddef.h>
++#include <string.h>
++#include <time.h>
++
++#define VCHROOT_FOLLOW 1
++#define XATTR_NOFOLLOW 1
++#define LINUX_AT_FDCWD (-100)
++#define LINUX_AT_SYMLINK_NOFOLLOW 0x100
++#define LINUX_UTIME_OMIT ((1l << 30) - 2l)
++#define LINUX_S_IFIFO 0010000
++#define KAUTH_UID_NONE (-2)
++#define KAUTH_GID_NONE (-2)
++
++#define __NR_chmod 1
++#define __NR_fchmod 2
++#define __NR_fchown 3
++#define __NR_chown 4
++#define __NR_fchownat 5
++#define __NR_fchmodat 6
++#define __NR_mknod 7
++#define __NR_mknodat 8
++#define __NR_lremovexattr 9
++#define __NR_removexattr 10
++#define __NR_fremovexattr 11
++#define __NR_utimensat 12
++#define __NR_fchmod_extended 13
++
++struct vchroot_expand_args {
++    char path[4096];
++    int flags;
++    int dfd;
++};
++
++struct xnu_attrlist {
++    unsigned short bitmapcount;
++    unsigned int commonattr;
++    unsigned int volattr;
++    unsigned int dirattr;
++    unsigned int fileattr;
++    unsigned int forkattr;
++};
++
++static int sip_calls;
++static int sys_calls;
++static int sip_result;
++static int syscall_result;
++
++static int dc_sip_check_write(const char* path) { (void) path; ++sip_calls; return sip_result; }
++static int dc_sip_check_fd(int fd) { (void) fd; ++sip_calls; return sip_result; }
++static int errno_linux_to_bsd(int value) { return value; }
++static int xattr_errno_to_bsd(int value) { return value; }
++static const char* xattr_name_to_linux(const char* name, char* buffer, __SIZE_TYPE__ size) {
++    (void) name; (void) buffer; (void) size; return "user.example";
++}
++static int vchroot_expand(struct vchroot_expand_args* args) { (void) args; return 0; }
++static int get_perthread_wd(void) { return LINUX_AT_FDCWD; }
++static int atfd(int fd) { (void) fd; return LINUX_AT_FDCWD; }
++static int do_linux_fchmodat(int fd, const char* path, int mode, int flag) {
++    (void) fd; (void) path; (void) mode; (void) flag; ++sys_calls; return syscall_result;
++}
++#define LINUX_SYSCALL(nr, ...) (++sys_calls, syscall_result)
++#define LINUX_SYSCALL2(nr, ...) (++sys_calls, syscall_result)
++
++static void reset(int result) {
++    sip_calls = 0;
++    sys_calls = 0;
++    sip_result = 0;
++    syscall_result = result;
++}
++'''
++
++
++@unittest.skipUnless(shutil.which('cc') and shutil.which('patch'), 'C compiler and patch required')
++class M7SipGates(unittest.TestCase):
++    run_c = sources.CompatibilityChecks.run_c
++
++    def patched(self, path):
++        return sources.CompatibilityChecks.patched(self, 'xnu', path)
++
++    def body(self, path, name):
++        return sources.function(self.patched(path), name)
++
++    def generic_body(self, name, has_path):
++        source = self.patched(BASE + 'include/xnu_syscall/bsd/helper/xattr/setattrlist_generic.c')
++        body = source[source.index('long\nFUNC_NAME('):]
++        body = body.replace('FUNC_NAME', name)
++        return '#define HAS_PATH %d\n' % has_path + body
++
++    def test_patch_gates_every_m7_wrapper(self):
++        patch = (ROOT / 'patches/xnu.patch').read_text()
++        for path, check in GATED.items():
++            marker = 'diff --git a/' + path + ' b/' + path + '\n'
++            self.assertIn(marker, patch, path + ' is not patched')
++            section = patch.split(marker, 1)[1].split('\ndiff --git ', 1)[0]
++            added = [line[1:] for line in section.splitlines()
++                     if line.startswith('+') and not line.startswith('+++')]
++            self.assertTrue(any(check in line for line in added),
++                            path + ' never calls ' + check)
++
++    def test_xattr_wrappers_refuse_protected_paths(self):
++        self.run_c(STUBS + self.body(GATED_PATH_REMOVEXATTR, 'sys_removexattr')
++                   + self.body(GATED_FREMOVEXATTR, 'sys_fremovexattr') + r'''
++int main(void) {
++    reset(0);
++    sip_result = -EPERM;
++    assert(sys_removexattr("/System/Library/x", "com.apple.rootless", 0) == -EPERM);
++    assert(sip_calls == 1 && sys_calls == 0);
++    reset(0);
++    sip_result = -EPERM;
++    assert(sys_fremovexattr(3, "com.apple.rootless", 0) == -EPERM);
++    assert(sip_calls == 1 && sys_calls == 0);
++
++    reset(0);
++    assert(sys_removexattr("/Users/zero/x", "user.example", 0) == 0);
++    assert(sip_calls == 1 && sys_calls == 1);
++    reset(0);
++    assert(sys_fremovexattr(3, "user.example", 0) == 0);
++    assert(sip_calls == 1 && sys_calls == 1);
++}
++''')
++
++    def test_mode_and_node_wrappers_refuse_protected_paths(self):
++        self.run_c(STUBS + self.body(GATED_CHMOD_EXTENDED, 'sys_chmod_extended')
++                   + self.body(GATED_FCHMOD_EXTENDED, 'sys_fchmod_extended')
++                   + self.body(GATED_MKFIFO, 'sys_mkfifo')
++                   + self.body(GATED_MKNOD, 'sys_mknod') + r'''
++int main(void) {
++    reset(0);
++    sip_result = -EPERM;
++    assert(sys_chmod_extended("/System/Library/x", -1, -1, 0777, NULL) == -EPERM);
++    assert(sip_calls == 1 && sys_calls == 0);
++    reset(0);
++    sip_result = -EPERM;
++    assert(sys_fchmod_extended(3, -1, -1, 0777, NULL) == -EPERM);
++    assert(sip_calls == 1 && sys_calls == 0);
++    reset(0);
++    sip_result = -EPERM;
++    assert(sys_mkfifo("/System/Library/fifo", 0600) == -EPERM);
++    assert(sip_calls == 1 && sys_calls == 0);
++    reset(0);
++    sip_result = -EPERM;
++    assert(sys_mknod("/System/Library/node", 0600, 0) == -EPERM);
++    assert(sip_calls == 1 && sys_calls == 0);
++
++    /* The no-op fchmod_extended call stays a no-op and never touches SIP. */
++    reset(0);
++    assert(sys_fchmod_extended(3, KAUTH_UID_NONE, KAUTH_GID_NONE, -1, NULL) == 0);
++    assert(sip_calls == 0 && sys_calls == 0);
++
++    reset(0);
++    assert(sys_chmod_extended("/Users/zero/x", 501, 20, 0644, NULL) == 0);
++    assert(sip_calls == 1 && sys_calls == 2);
++    reset(0);
++    assert(sys_mkfifo("/Users/zero/fifo", 0600) == 0);
++    assert(sip_calls == 1 && sys_calls == 1);
++}
++''')
++
++    def test_setattrlist_refuses_protected_paths_and_fds(self):
++        common = STUBS + r'''
++#define ATTR_BIT_MAP_COUNT 5
++#define ATTR_CMN_CRTIME 0x200
++#define ATTR_CMN_MODTIME 0x400
++#define ATTR_CMN_CHGTIME 0x800
++#define ATTR_CMN_ACCTIME 0x1000
++#define ATTR_CMN_ACCESSMASK 0x20000
++#define COMMON_SUPPORTED (ATTR_CMN_MODTIME|ATTR_CMN_ACCTIME|ATTR_CMN_ACCESSMASK)
++#define VOLUME_SUPPORTED 0
++#define DIR_SUPPORTED 0
++#define FILE_SUPPORTED 0
++#define FORK_SUPPORTED 0
++#define FSOPT_NOFOLLOW 1
++'''
++        self.run_c(common + self.generic_body('sys_setattrlistat', 1) + r'''
++int main(void) {
++    struct xnu_attrlist list;
++    int perms = 0777;
++    memset(&list, 0, sizeof(list));
++    list.bitmapcount = 5;
++    list.commonattr = ATTR_CMN_ACCESSMASK;
++
++    reset(0);
++    sip_result = -EPERM;
++    assert(sys_setattrlistat(LINUX_AT_FDCWD, "/System/Library/x", &list, &perms, sizeof(perms), 0) == -EPERM);
++    assert(sip_calls == 1 && sys_calls == 0);
++
++    reset(0);
++    assert(sys_setattrlistat(LINUX_AT_FDCWD, "/Users/zero/x", &list, &perms, sizeof(perms), 0) == 0);
++    assert(sip_calls == 1 && sys_calls == 1);
++
++    /* A request with no mutable attribute is a read-only no-op. */
++    reset(0);
++    list.commonattr = 0;
++    assert(sys_setattrlistat(LINUX_AT_FDCWD, "/System/Library/x", &list, &perms, sizeof(perms), 0) == 0);
++    assert(sip_calls == 0 && sys_calls == 0);
++}
++''')
++        self.run_c(common + self.generic_body('sys_fsetattrlist', 0) + r'''
++int main(void) {
++    struct xnu_attrlist list;
++    int perms = 0777;
++    memset(&list, 0, sizeof(list));
++    list.bitmapcount = 5;
++    list.commonattr = ATTR_CMN_ACCESSMASK;
++
++    reset(0);
++    sip_result = -EPERM;
++    assert(sys_fsetattrlist(3, &list, &perms, sizeof(perms), 0) == -EPERM);
++    assert(sip_calls == 1 && sys_calls == 0);
++
++    reset(0);
++    assert(sys_fsetattrlist(3, &list, &perms, sizeof(perms), 0) == 0);
++    assert(sip_calls == 1 && sys_calls == 1);
++}
++''')
++
++
++GATED_PATH_REMOVEXATTR = BASE + 'src/xnu_syscall/bsd/impl/xattr/removexattr.c'
++GATED_FREMOVEXATTR = BASE + 'src/xnu_syscall/bsd/impl/xattr/fremovexattr.c'
++GATED_CHMOD_EXTENDED = BASE + 'src/xnu_syscall/bsd/impl/unistd/chmod_extended.c'
++GATED_FCHMOD_EXTENDED = BASE + 'src/xnu_syscall/bsd/impl/unistd/fchmod_extended.c'
++GATED_MKFIFO = BASE + 'src/xnu_syscall/bsd/impl/stat/mkfifo.c'
++GATED_MKNOD = BASE + 'src/xnu_syscall/bsd/impl/unistd/mknod.c'
++
++if __name__ == '__main__':
++    unittest.main()

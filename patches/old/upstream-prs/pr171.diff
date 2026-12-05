@@ -1,0 +1,1258 @@
+diff --git a/docs/TROUBLESHOOTING.md b/docs/TROUBLESHOOTING.md
+index aadb0f8..51b2c22 100644
+--- a/docs/TROUBLESHOOTING.md
++++ b/docs/TROUBLESHOOTING.md
+@@ -1131,27 +1131,31 @@ running Darling.
+ 
+ **Current state.** With the stubs, the constant classes and the AppKit/CoreText
+ additions above, 142 resolves every dyld import, starts the Electron main
+-process, starts its static server, reads settings and feature flags, creates its
+-window and a CGL context, then stops with `SIGTRAP` on a libdispatch worker
+-thread right after the browser process enumerates three font faces. The trap is
+-`int3` with no Chromium log line, so it is not a `CHECK` failure that prints; no
+-C++ exception is raised near it. 141 (`42E1358C87FB3ABC`) still runs with the
+-same runtime, so the remaining fault is specific to what Chromium 150 does in
+-the browser process. `tools/riot-client-pin.py --restore
+-~/darling-backups/42E1358C87FB3ABC` puts 141 back.
+-
+-The trap itself is now localized to V8's page allocator. The crashing function
+-is the allocator that formats a `slotsize`/`spansize` message, and the fault is
+-not a rejected mapping: a full 142 launch logs every protection change and
+-mapping, and all of them succeed, including the 512 MB executable reservation
+-and the 4.5 MB read-write range. The allocator aborts instead right after a
+-`SetPermissions(addr, len, 3)` call whose length is zero, and that call never
+-reaches Darling's `mprotect` (no zero-length protection call appears in the
+-trace). The allocator frame also holds a poison-looking fourth argument,
+-`0xBADBAD0062757480`, so the allocator is being handed a bogus size or
+-granularity rather than being refused by the kernel. The remaining work is to
+-follow that argument back through the allocator's caller and compare it with the
+-Electron 28 (Chromium 117) code that 141 runs, where the same path succeeds.
++process and renders its UI. Its local page load used to fail with
++`ERR_NETWORK_CHANGED`; the cause was the BSD syscall return register, described
++below. With that fix the page loads, the client's config RPC answers, and the
++login window appears. Everything after sign-in and League patching is still
++untested. 141 (`42E1358C87FB3ABC`) still runs with the same runtime.
++
++**The syscall return register.** Chromium 150's
++`WORK_AROUND_CRBUG_40064248` (`net/socket/socket_apple.h`) treats a nonzero
++secondary syscall return register (`%rdx` on x86-64) after a successful
++`sendto`, `send` or `write` as proof of crbug 40064248 and returns
++`ERR_NETWORK_CHANGED`. XNU clears `%rdx` for every BSD syscall except
++`pipe()`. Darling's `__darling_bsd_syscall` left it holding the `size`
++argument, so every non-empty send looked bogus. The `%rdx` hunk in
++`patches/xnu.patch` clears it before the shared return and keeps it only for
++`SYS_pipe`.
++
++`tools/riot-sendto-rdx-check.c` reports the value and secondary return register
++for `sendto`, `send` and `write`; on a pre-fix library it prints `rdx=0x5`
++after a five-byte send, and `rdx=0x0` with the fix.
++`tests/test_riot_client_syscall_return.py` fails if the clearing is dropped.
++`tools/riot-socket-errno-check.c` and
++`tools/build-riot-network-change-check.py` rule out the other candidates:
++socket errno values and `poll`/`SO_ERROR` behave normally, and
++SystemConfiguration raises no reachability or dynamic-store notification. The
++`libnetwork` path monitor from #162 is not needed for this failure either.
+ 
+ **Diagnostic noise on Omarchy.** Every guest crash is announced by Omarchy's
+ crash watcher (`omarchy-crash-watch.service`), which reads systemd-coredump's
+diff --git a/patches/darling.patch b/patches/darling.patch
+index bf7ff2c..75f93e8 100644
+--- a/patches/darling.patch
++++ b/patches/darling.patch
+@@ -7836,10 +7836,45 @@ index 9a489b386..9fe56cc3f 100644
+  @implementation VNDetectBarcodesRequest
+  
+  - (NSMethodSignature *)methodSignatureForSelector:(SEL)aSelector
+-diff --git a/src/libsandbox/src/sandbox.c b/src/libsandbox/src/sandbox.c
+-index 5af5298aa..fb59ee5d1 100644
+---- a/src/libsandbox/src/sandbox.c
+-+++ b/src/libsandbox/src/sandbox.c
++diff --git i/src/libsandbox/include/sandbox/sandbox.h w/src/libsandbox/include/sandbox/sandbox.h
++index 50a7e632..dca8203c 100644
++--- i/src/libsandbox/include/sandbox/sandbox.h
+++++ w/src/libsandbox/include/sandbox/sandbox.h
++@@ -21,19 +21,22 @@
++ #ifndef _sandbox_H_
++ #define _sandbox_H_
++ 
++-void* sandbox_apply(void);
+++/* darling-lol: these follow Apple's and WTF's SandboxSPI.h, not the old
+++ * placeholder shapes. A compiled profile is an opaque struct whose first
+++ * fields Chromium reads as {builtin, data, size}; params is an opaque object. */
+++int sandbox_apply(void* profile);
++ void* sandbox_apply_container(void);
++-void* sandbox_compile_entitlements(void);
++-void* sandbox_compile_file(void);
++-void* sandbox_compile_named(void);
++-void* sandbox_compile_string(void);
+++void* sandbox_compile_entitlements(void* entitlements, void* params, char** error);
+++void* sandbox_compile_file(const char* path, void* params, char** error);
+++void* sandbox_compile_named(const char* name, void* params, char** error);
+++void* sandbox_compile_string(const char* profile, void* params, char** error);
++ void* sandbox_container_paths_iterate_items(void);
++ void* sandbox_create_params(void);
++-void* sandbox_free_params(void);
++-void* sandbox_free_profile(void);
+++void* sandbox_free_params(void* params);
+++void sandbox_free_profile(void* profile);
++ void* sandbox_inspect_pid(void);
++ void* sandbox_inspect_smemory(void);
++-void* sandbox_set_param(void);
+++int sandbox_set_param(void* params, const char* key, const char* value);
++ void* sandbox_set_user_state_item(void);
++ void* sandbox_user_state_item_buffer_create(void);
++ void* sandbox_user_state_item_buffer_destroy(void);
++diff --git i/src/libsandbox/src/sandbox.c w/src/libsandbox/src/sandbox.c
++index 5af5298a..ddbacfee 100644
++--- i/src/libsandbox/src/sandbox.c
+++++ w/src/libsandbox/src/sandbox.c
+ @@ -21,6 +21,8 @@
+  #include <sandbox/sandbox.h>
+  #include <stdlib.h>
+@@ -7849,137 +7884,195 @@ index 5af5298aa..fb59ee5d1 100644
+  
+  static int verbose = 0;
+  
+-@@ -29,63 +31,105 @@ static void initme(void) {
++@@ -29,10 +31,115 @@ static void initme(void) {
+      verbose = getenv("STUB_VERBOSE") != NULL;
+  }
+  
+ -void* sandbox_apply(void)
+ +/* darling-lol: SeatbeltExtensions token family. Chromium's seatbelt client
+-+ * issues/consumes/releases these around sandboxed child setup; without
+-+ * enforcement we hand out dummy nonzero tokens and accept everything.
+-+ * (These live in libsandbox.dylib on macOS, hence here and not in
+-+ * libsystem_sandbox.) */
+-+static int64_t sandbox_extension_next_token = 1;
+-+
+-+int64_t sandbox_extension_issue_file(const char *path, uint32_t flags)
+- {
+--    if (verbose) puts("STUB: sandbox_apply called");
+--    return NULL;
+++ * issues a token in the browser, passes it to a child and consumes it there.
+++ * Real tokens are a char*; with no enforcement behind them, issue a dummy
+++ * token and accept any non-NULL one. (These live in libsandbox.dylib on
+++ * macOS, hence here and not in libsystem_sandbox.) */
+++char *sandbox_extension_issue_file(const char *extension_class, const char *path, uint32_t flags)
+++{
+ +    if (verbose) puts("STUB: sandbox_extension_issue_file called");
+-+    (void)path; (void)flags;
+-+    return sandbox_extension_next_token++;
+- }
+- 
+--void* sandbox_apply_container(void)
+-+int64_t sandbox_extension_issue_mach(const char *name, uint32_t flags)
+- {
+--    if (verbose) puts("STUB: sandbox_apply_container called");
+--    return NULL;
+++    (void)extension_class; (void)path; (void)flags;
+++    return strdup("darling-lol-stub");
+++}
+++
+++char *sandbox_extension_issue_mach(const char *extension_class, const char *name, uint32_t flags)
+++{
+ +    if (verbose) puts("STUB: sandbox_extension_issue_mach called");
+-+    (void)name; (void)flags;
+-+    return sandbox_extension_next_token++;
+- }
+- 
+--void* sandbox_compile_entitlements(void)
+-+int sandbox_extension_consume(int64_t token)
+- {
+--    if (verbose) puts("STUB: sandbox_compile_entitlements called");
+--    return NULL;
+++    (void)extension_class; (void)name; (void)flags;
+++    return strdup("darling-lol-stub");
+++}
+++
+++int64_t sandbox_extension_consume(const char *token)
+++{
+ +    if (verbose) puts("STUB: sandbox_extension_consume called");
+-+    (void)token;
+-+    return 0;
+- }
+- 
+--void* sandbox_compile_file(void)
+-+int sandbox_extension_release(int64_t token)
+++    return token != NULL;
+++}
+++
+++int sandbox_extension_release(int64_t handle)
+ +{
+ +    if (verbose) puts("STUB: sandbox_extension_release called");
+-+    (void)token;
+++    (void)handle;
+ +    return 0;
+ +}
+ +
+ +/* darling-lol: compile/apply family. No seatbelt compiler exists, so
+ + * "compiling" a profile yields a dummy handle and applying succeeds.
+-+ * Signatures match Apple's (the old stubs had wrong shapes). */
+++ *
+++ * A compiled profile must have Apple's layout: Chromium compiles the policy in
+++ * the browser, copies data/size into the message it sends to the child, and
+++ * frees the profile. Returning a bare string there made that copy read past
+++ * the allocation and take heap bytes as the length, which Chromium then fed to
+++ * its allocator (the "invalid size" trap on startup). */
+++struct darling_sandbox_profile {
+++    char *builtin;
+++    unsigned char *data;
+++    size_t size;
+++};
+++
+++static const char darling_compiled_profile[] = "darling-sandbox-stub";
+++
+++static void *darling_sandbox_profile_create(void)
+++{
+++    struct darling_sandbox_profile *profile = calloc(1, sizeof(*profile));
+++    if (profile == NULL)
+++        return NULL;
+++    profile->data = malloc(sizeof(darling_compiled_profile));
+++    if (profile->data == NULL) {
+++        free(profile);
+++        return NULL;
+++    }
+++    memcpy(profile->data, darling_compiled_profile, sizeof(darling_compiled_profile));
+++    profile->size = sizeof(darling_compiled_profile);
+++    return profile;
+++}
+ +
+-+void* sandbox_compile_string(const char *profile, char **errorbuf)
+++void* sandbox_compile_string(const char *profile, void *params, char **errorbuf)
+ +{
+ +    if (verbose) puts("STUB: sandbox_compile_string called");
+ +    if (errorbuf != NULL) *errorbuf = NULL;
+-+    (void)profile;
+-+    return strdup("darling-sandbox-stub");
+++    (void)profile; (void)params;
+++    return darling_sandbox_profile_create();
+++}
+++
+++void* sandbox_compile_file(const char *path, void *params, char **errorbuf)
+++{
+++    if (verbose) puts("STUB: sandbox_compile_file called");
+++    if (errorbuf != NULL) *errorbuf = NULL;
+++    (void)path; (void)params;
+++    return darling_sandbox_profile_create();
+++}
+++
+++void* sandbox_compile_named(const char *name, void *params, char **errorbuf)
+++{
+++    if (verbose) puts("STUB: sandbox_compile_named called");
+++    if (errorbuf != NULL) *errorbuf = NULL;
+++    (void)name; (void)params;
+++    return darling_sandbox_profile_create();
+++}
+++
+++void* sandbox_compile_entitlements(void *entitlements, void *params, char **errorbuf)
+++{
+++    if (verbose) puts("STUB: sandbox_compile_entitlements called");
+++    if (errorbuf != NULL) *errorbuf = NULL;
+++    (void)entitlements; (void)params;
+++    return darling_sandbox_profile_create();
+ +}
+ +
+-+void* sandbox_compile_file(const char *path, char **errorbuf)
+++int sandbox_apply(void *handle)
+  {
+-     if (verbose) puts("STUB: sandbox_compile_file called");
++     if (verbose) puts("STUB: sandbox_apply called");
+ -    return NULL;
+-+    if (errorbuf != NULL) *errorbuf = NULL;
+-+    (void)path;
+-+    return strdup("darling-sandbox-stub");
+++    (void)handle;
+++    return 0;
+++}
+++
+++void sandbox_free_profile(void *handle)
+++{
+++    if (verbose) puts("STUB: sandbox_free_profile called");
+++    struct darling_sandbox_profile *profile = handle;
+++    if (profile != NULL)
+++        free(profile->data);
+++    free(profile);
+  }
+  
+--void* sandbox_compile_named(void)
+-+void* sandbox_compile_named(const char *name, char **errorbuf)
+- {
+-     if (verbose) puts("STUB: sandbox_compile_named called");
+--    return NULL;
+-+    if (errorbuf != NULL) *errorbuf = NULL;
+-+    (void)name;
+-+    return strdup("darling-sandbox-stub");
++ void* sandbox_apply_container(void)
++@@ -41,51 +151,23 @@ void* sandbox_apply_container(void)
++     return NULL;
+  }
+  
++-void* sandbox_compile_entitlements(void)
++-{
++-    if (verbose) puts("STUB: sandbox_compile_entitlements called");
++-    return NULL;
++-}
++-
++-void* sandbox_compile_file(void)
++-{
++-    if (verbose) puts("STUB: sandbox_compile_file called");
++-    return NULL;
++-}
++-
++-void* sandbox_compile_named(void)
++-{
++-    if (verbose) puts("STUB: sandbox_compile_named called");
++-    return NULL;
++-}
++-
+ -void* sandbox_compile_string(void)
+-+void* sandbox_compile_entitlements(void *entitlements, char **errorbuf)
+- {
++-{
+ -    if (verbose) puts("STUB: sandbox_compile_string called");
+ -    return NULL;
+-+    if (verbose) puts("STUB: sandbox_compile_entitlements called");
+-+    if (errorbuf != NULL) *errorbuf = NULL;
+-+    (void)entitlements;
+-+    return strdup("darling-sandbox-stub");
++-}
++-
++ void* sandbox_container_paths_iterate_items(void)
++ {
++     if (verbose) puts("STUB: sandbox_container_paths_iterate_items called");
++     return NULL;
+  }
+  
+--void* sandbox_container_paths_iterate_items(void)
+-+int sandbox_apply(void *handle)
+++/* darling-lol: a NULL parameter set is a failure to Chromium's seatbelt
+++ * client, which then never compiles the profile. Hand out an empty one. */
++ void* sandbox_create_params(void)
+  {
+--    if (verbose) puts("STUB: sandbox_container_paths_iterate_items called");
++     if (verbose) puts("STUB: sandbox_create_params called");
+ -    return NULL;
+-+    if (verbose) puts("STUB: sandbox_apply called");
+-+    (void)handle;
+-+    return 0;
+++    return calloc(1, sizeof(void *));
+  }
+  
+--void* sandbox_create_params(void)
+-+void sandbox_free_profile(void *handle)
++-void* sandbox_free_params(void)
+++void* sandbox_free_params(void *params)
+  {
+--    if (verbose) puts("STUB: sandbox_create_params called");
+-+    if (verbose) puts("STUB: sandbox_free_profile called");
+-+    free(handle);
+-+}
+-+
+-+void* sandbox_apply_container(void)
+-+{
+-+    if (verbose) puts("STUB: sandbox_apply_container called");
++-    if (verbose) puts("STUB: sandbox_free_params called");
++-    return NULL;
++-}
++-
++-void* sandbox_free_profile(void)
++-{
++-    if (verbose) puts("STUB: sandbox_free_profile called");
+++    free(params);
+      return NULL;
+  }
+  
+--void* sandbox_free_params(void)
+-+void* sandbox_container_paths_iterate_items(void)
+- {
+--    if (verbose) puts("STUB: sandbox_free_params called");
+-+    if (verbose) puts("STUB: sandbox_container_paths_iterate_items called");
++@@ -101,10 +183,11 @@ void* sandbox_inspect_smemory(void)
+      return NULL;
+  }
+  
+--void* sandbox_free_profile(void)
+-+void* sandbox_create_params(void)
++-void* sandbox_set_param(void)
+++int sandbox_set_param(void *params, const char *key, const char *value)
+  {
+--    if (verbose) puts("STUB: sandbox_free_profile called");
+-+    if (verbose) puts("STUB: sandbox_create_params called");
+-     return NULL;
++     if (verbose) puts("STUB: sandbox_set_param called");
++-    return NULL;
+++    (void)params; (void)key; (void)value;
+++    return 0;
+  }
+  
++ void* sandbox_set_user_state_item(void)
+ diff --git a/src/libsystem_coreservices/dirhelper.c b/src/libsystem_coreservices/dirhelper.c
+ index f22f8213d..e7fbdc92e 100644
+ --- a/src/libsystem_coreservices/dirhelper.c
+@@ -8172,10 +8265,10 @@ index 6fa2d088c..655554284 100644
+ +/* darling-lol: SeatbeltExtensions token family (used by Chromium).
+ + * No enforcement exists, so issue dummy nonzero tokens and accept
+ + * consume/release as no-ops. */
+-+int64_t sandbox_extension_issue_file(const char *path, uint32_t flags);
+-+int64_t sandbox_extension_issue_mach(const char *name, uint32_t flags);
+-+int sandbox_extension_consume(int64_t token);
+-+int sandbox_extension_release(int64_t token);
+++char *sandbox_extension_issue_file(const char *extension_class, const char *path, uint32_t flags);
+++char *sandbox_extension_issue_mach(const char *extension_class, const char *name, uint32_t flags);
+++int64_t sandbox_extension_consume(const char *token);
+++int sandbox_extension_release(int64_t handle);
+ +
+  int sandbox_issue_extension(const char *path, char **ext_token);
+  int sandbox_issue_fs_extension(const char *path, uint64_t flags, char **ext_token);
+diff --git a/patches/xnu.patch b/patches/xnu.patch
+index c37e246..8c0192d 100644
+--- a/patches/xnu.patch
++++ b/patches/xnu.patch
+@@ -7966,3 +7966,35 @@ index 0000000..04d64c1
+ +    return error;
+ +}
+ +#endif
++diff --git i/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall.S w/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall.S
++index a26ae39..0fb6d6a 100644
++--- i/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall.S
+++++ w/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall.S
++@@ -11,6 +11,9 @@ Lentry_hook:
++ 	movq	(%r10,%rax,8), %r10
++ 	test	%r10, %r10
++ 	jz		.no_sys
+++	# pipe() returns its second descriptor in %rdx (see sys_pipe)
+++	cmpq	$42, %rax
+++	je		.keep_rdx
++ 	# Re-push possible 7th and 8th arg
++ 	movq	24(%rsp), %r11
++ 	pushq	%r11
++@@ -18,6 +21,17 @@ Lentry_hook:
++ 	pushq	%r11
++ 	call	*%r10
++ 	addq	$16, %rsp
+++	# XNU returns the second result value in %rdx, which is zero for every
+++	# other syscall; callers such as Chromium's sendto wrapper check it
+++	xorl	%edx, %edx
+++	jmp		.std_ret
+++.keep_rdx:
+++	movq	24(%rsp), %r11
+++	pushq	%r11
+++	movq	24(%rsp), %r11
+++	pushq	%r11
+++	call	*%r10
+++	addq	$16, %rsp
++ .std_ret:
++ Lexit_hook:
++ 	.space 13, 0x90
+diff --git a/tests/test_riot_client_142_smoke.py b/tests/test_riot_client_142_smoke.py
+new file mode 100644
+index 0000000..e746654
+--- /dev/null
++++ b/tests/test_riot_client_142_smoke.py
+@@ -0,0 +1,197 @@
++"""Smoke checks for Riot Client 142 (Electron 43 / Chromium 150) under Darling.
++
++The 142 client is the first build that binds symbols Darling does not provide at
++all. Both classes of failure stop it in dyld, before the first window, so the
++checks below can run without starting the client: they look at the bundle the
++prefix actually holds and at the overlays the guest resolves.
++
++    dyld: Symbol not found: _OBJC_CLASS_$_QLPreviewPanel         (QuickLookUI)
++    dyld: Symbol not found: _OBJC_CLASS_$_NSConstantIntegerNumber (Foundation)
++    dyld: Symbol not found: ___NSArray0__struct                  (CoreFoundation)
++
++A live launch is opt-in with RCLOL_142_LAUNCH=1 because it opens a window. It
++runs only when the installed Riot Client.app already is a 142 bundle, so the
++test never swaps the launcher's link; it asserts the client gets past dyld into
++Electron, and that its local UI load does not fail with ERR_NETWORK_CHANGED.
++
++Set RCLOL_142_APP to inspect one bundle (for example a backup bundle kept next
++to the installed one). Otherwise every 142 bundle in the prefix is used.
++"""
++import json
++import os
++import plistlib
++import shutil
++import subprocess
++import tempfile
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++CONFIG = ROOT / 'build/config.json'
++RUNNER = ROOT / 'build/runtime/tools/run-riot-client.sh'
++# Frameworks Electron 43 imports non-weakly: dyld refuses the image without them.
++STUB_FRAMEWORKS = ('QuickLookUI', 'MediaPlayer', 'CoreML', 'CoreHaptics', 'Accessibility')
++# Constant-literal classes and pointer variables clang emits for @42, @[], @{}.
++CONSTANTS = {
++    'CoreFoundation': ('_OBJC_CLASS_$_NSConstantArray', '_OBJC_CLASS_$_NSConstantDictionary',
++                       '___NSArray0__struct', '___NSDictionary0__struct'),
++    'Foundation': ('_OBJC_CLASS_$_NSConstantIntegerNumber', '_OBJC_CLASS_$_NSConstantDoubleNumber',
++                   '_OBJC_CLASS_$_NSConstantFloatNumber'),
++}
++
++
++def configuration():
++    if not CONFIG.exists():
++        raise unittest.SkipTest('run scripts/configure.py first')
++    return json.loads(CONFIG.read_text())
++
++
++def candidates():
++    """142 bundles in the prefix, or the one named by RCLOL_142_APP."""
++    chosen = os.environ.get('RCLOL_142_APP')
++    if chosen:
++        return [Path(chosen)]
++    config = configuration()
++    prefix = Path(os.environ.get('DPREFIX') or config['prefix'])
++    shared = prefix / 'Users/Shared/Riot Games'
++    found = sorted(p for p in shared.glob('Riot Client.app*') if (p / 'Contents/Info.plist').is_file())
++    return found
++
++
++def version(bundle):
++    """Riot ships the client version as FileVersion; older bundles also carry a short version."""
++    try:
++        with (bundle / 'Contents/Info.plist').open('rb') as handle:
++            info = plistlib.load(handle)
++    except (OSError, plistlib.InvalidFileException):
++        return ''
++    return info.get('FileVersion') or info.get('CFBundleShortVersionString') or ''
++
++
++def bundles_142():
++    found = [bundle for bundle in candidates() if version(bundle).startswith('142.')]
++    if not found:
++        raise unittest.SkipTest('no Riot Client 142 bundle in the prefix (set RCLOL_142_APP)')
++    return found
++
++
++def symbols(binary):
++    """Exported names in a Mach-O symbol table."""
++    out = subprocess.run(['llvm-nm', '-gU', '--arch=x86_64', str(binary)],
++                         capture_output=True, text=True, check=True).stdout
++    return {line.split()[-1] for line in out.splitlines() if line.strip()}
++
++
++def imports_from(binary, framework):
++    """Non-weak imports attributed to one framework by `nm -m`'s "(from ...)" tag.
++
++    Weak imports are skipped: Chromium disables those features when the image is
++    absent, so they do not stop the process in dyld.
++    """
++    out = subprocess.run(['llvm-nm', '-m', '-u', '--arch=x86_64', str(binary)],
++                         capture_output=True, text=True, check=True).stdout
++    found = []
++    for line in out.splitlines():
++        if '(weak' in line or f'(from {framework})' not in line:
++            continue
++        found.append(line.split()[-3])
++    return found
++
++
++def overlay_framework(home, name):
++    for binary in (home / 'RuntimeFrameworks' / f'{name}.framework/Versions/A' / name,
++                   home / 'RuntimeFrameworks' / f'{name}.framework/Versions/C' / name,
++                   home / 'RuntimeFrameworks' / f'{name}.framework' / name):
++        if binary.is_file():
++            return binary
++    return None
++
++
++@unittest.skipUnless(shutil.which('llvm-nm'), 'llvm-nm required to read Mach-O symbol tables')
++class RiotClient142Tests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        config = configuration()
++        prefix = Path(os.environ.get('DPREFIX') or config['prefix'])
++        cls.home = prefix / config['guest_home'].lstrip('/')
++        cls.bundles = bundles_142()
++
++    def electron(self, bundle):
++        """The Electron image, which sits in the outer app or the nested client app."""
++        for framework in bundle.glob('Contents/Frameworks/**/Electron Framework.framework/Electron Framework'):
++            if framework.is_file():
++                return framework
++        self.fail(f'{bundle.name}: no Electron Framework image')
++
++    def test_bundles_ship_electron_43(self):
++        for bundle in self.bundles:
++            electron = self.electron(bundle)
++            strings = subprocess.run(['strings', '-a', str(electron)], capture_output=True, text=True,
++                                     check=True).stdout
++            self.assertIn('Electron/43', strings, f'{bundle.name}: not the Electron 43 runtime')
++            self.assertRegex(strings, r'Chrome/1[4-9][0-9]\.', f'{bundle.name}: unexpected Chromium version')
++
++    def test_framework_stubs_cover_nonweak_imports(self):
++        missing = {}
++        for bundle in self.bundles:
++            electron = self.electron(bundle)
++            for name in STUB_FRAMEWORKS:
++                binary = overlay_framework(self.home, name)
++                if binary is None:
++                    missing[f'{bundle.name}:{name}'] = [
++                        f'stub not installed in {self.home}/RuntimeFrameworks']
++                    continue
++                exported = symbols(binary)
++                absent = sorted(symbol for symbol in imports_from(electron, name) if symbol not in exported)
++                if absent:
++                    missing[f'{bundle.name}:{name}'] = absent
++        self.assertEqual({}, missing, 'framework stubs miss imports the client binds')
++
++    def test_constant_literal_symbols_are_exported(self):
++        missing = {}
++        for framework, required in CONSTANTS.items():
++            binary = overlay_framework(self.home, framework)
++            if binary is None:
++                missing[framework] = [f'overlay missing from {self.home}/RuntimeFrameworks']
++                continue
++            have = symbols(binary)
++            absent = [symbol for symbol in required if symbol not in have]
++            if absent:
++                missing[framework] = absent
++        self.assertEqual({}, missing, 'overlays miss constant-literal classes Electron 43 binds')
++
++    @unittest.skipUnless(os.environ.get('RCLOL_142_LAUNCH') == '1',
++                         'set RCLOL_142_LAUNCH=1 to start the client (opens a window)')
++    def test_client_gets_past_dyld(self):
++        if not RUNNER.is_file():
++            self.skipTest('build the runtime first (scripts/build.sh)')
++        installed = Path(os.environ.get('DPREFIX') or configuration()['prefix']) / \
++            'Applications/Riot Client.app'
++        if not (installed.exists() and version(installed.resolve()).startswith('142.')):
++            self.skipTest('the installed Riot Client.app is not 142; the runner would start another build')
++        with tempfile.NamedTemporaryFile('w+', suffix='.log') as log:
++            process = subprocess.Popen(['sh', str(RUNNER)], stdout=log, stderr=subprocess.STDOUT,
++                                       env={**os.environ, 'RCLOL_LAUNCH_PRODUCT': ''})
++            try:
++                process.wait(timeout=int(os.environ.get('RCLOL_142_TIMEOUT', '90')))
++            except subprocess.TimeoutExpired:
++                pass
++            finally:
++                process.terminate()
++                try:
++                    process.wait(timeout=15)
++                except subprocess.TimeoutExpired:
++                    process.kill()
++            log.seek(0)
++            output = log.read()
++        self.assertNotIn('Symbol not found', output, 'dyld rejected the client')
++        self.assertNotIn('Library not loaded', output, 'dyld rejected a dependency')
++        self.assertNotIn('ERR_NETWORK_CHANGED', output,
++                         'the BSD syscall trampoline leaks %rdx (see patches/xnu.patch)')
++        # Electron logs its own local UI load; reaching it proves the process is past dyld.
++        self.assertRegex(output, r'Riot Client\[|Failed to load URL|ERR_',
++                         'no Electron activity in the client log')
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_riot_client_syscall_return.py b/tests/test_riot_client_syscall_return.py
+new file mode 100644
+index 0000000..cbae104
+--- /dev/null
++++ b/tests/test_riot_client_syscall_return.py
+@@ -0,0 +1,48 @@
++"""The BSD syscall trampoline must return zero in %rdx (except pipe()).
++
++XNU returns a second result value in %rdx. Chromium's sendto wrapper reads it
++and reports ERR_NETWORK_CHANGED when it is not zero, which made Riot Client 142's
++UX fail to load its local page. pipe() is the one BSD syscall that returns a
++second descriptor there, so it keeps the register.
++"""
++from pathlib import Path
++import re
++import unittest
++
++ROOT = Path(__file__).resolve().parents[1]
++PATCH = ROOT / 'patches/xnu.patch'
++FILE = 'darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall.S'
++
++
++def patched_text(path):
++    """Context and added lines of path's section: the file after the patch."""
++    patch = PATCH.read_text()
++    match = re.search(
++        r'(?ms)^diff --git [ai]/%s [bw]/%s\n(.*?)(?=^diff --git |\Z)'
++        % (re.escape(path), re.escape(path)), patch)
++    if not match:
++        raise AssertionError(path + ' is not in patches/xnu.patch')
++    body = match.group(1)
++    return ''.join(line[1:] if line[:1] in ('+', ' ') else ''
++                   for line in body.splitlines(keepends=True))
++
++
++class BsdSyscallReturnTests(unittest.TestCase):
++    def setUp(self):
++        self.source = patched_text(FILE)
++
++    def test_rdx_is_cleared_after_the_call(self):
++        self.assertIn('xorl\t%edx, %edx', self.source)
++
++    def test_pipe_keeps_its_second_result(self):
++        self.assertIn('cmpq\t$42, %rax', self.source)
++        self.assertIn('.keep_rdx:', self.source)
++        keep = self.source.split('.keep_rdx:', 1)[1].split('.std_ret:', 1)[0]
++        self.assertNotIn('xorl\t%edx, %edx', keep)
++
++    def test_clearing_happens_before_the_shared_return(self):
++        self.assertLess(self.source.index('xorl\t%edx, %edx'), self.source.index('.std_ret:'))
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tests/test_riot_sandbox_abi.py b/tests/test_riot_sandbox_abi.py
+new file mode 100644
+index 0000000..7c3d17a
+--- /dev/null
++++ b/tests/test_riot_sandbox_abi.py
+@@ -0,0 +1,70 @@
++"""Source-level checks for the sandbox ABI that Electron 43 / Chromium 150 uses.
++
++Darling cannot run the guest in CI, so these checks read the patches instead:
++the compiled-profile layout and the extension token signatures are the parts
++Chromium depends on, and they are easy to drift back to the old placeholders.
++"""
++import re
++import unittest
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++PATCH = ROOT / 'patches/darling.patch'
++
++
++def added(path):
++    """Lines the patch adds to one file, with the '+' marker removed."""
++    text = PATCH.read_text()
++    for marker in (f'diff --git i/{path} w/{path}\n', f'diff --git a/{path} b/{path}\n'):
++        if marker not in text:
++            continue
++        section = text.split(marker, 1)[1].split('\ndiff --git ', 1)[0]
++        return '\n'.join(line[1:] for line in section.splitlines()
++                         if line.startswith('+') and not line.startswith('+++'))
++    return ''
++
++
++class SandboxABITests(unittest.TestCase):
++    def test_compiled_profile_has_apple_layout(self):
++        source = added('src/libsandbox/src/sandbox.c')
++        struct = re.search(r'struct darling_sandbox_profile \{(.*?)\};', source, re.S)
++        self.assertIsNotNone(struct, 'compiled profile struct is missing')
++        fields = re.findall(r'\b\w+\s*\*?\s*(\w+);', struct.group(1))
++        self.assertEqual(['builtin', 'data', 'size'], fields,
++                         'Chromium reads {builtin, data, size} in that order')
++
++    def test_compile_entry_points_take_params_and_error(self):
++        header = added('src/libsandbox/include/sandbox/sandbox.h')
++        for name in ('sandbox_compile_entitlements', 'sandbox_compile_file',
++                     'sandbox_compile_named', 'sandbox_compile_string'):
++            self.assertRegex(
++                header,
++                r'void\*\s*%s\([^)]*void\* params,\s*char\*\* error\)' % name,
++                '%s must keep Apple\'s params/error parameters' % name)
++        self.assertIn('int sandbox_apply(void* profile);', header)
++
++    def test_extension_tokens_match_sandbox_spi(self):
++        header = added('src/sandbox/sandbox.h')
++        for name, second in (('sandbox_extension_issue_file', 'const char *path'),
++                             ('sandbox_extension_issue_mach', 'const char *name')):
++            declaration = re.search(r'([^\n]*%s\([^;]*\);)' % name, header)
++            self.assertIsNotNone(declaration, name + ' is not declared')
++            signature = declaration.group(1)
++            self.assertTrue(signature.startswith('char *'), signature)
++            self.assertIn('const char *extension_class', signature)
++            self.assertIn(second, signature)
++            self.assertIn('uint32_t flags', signature)
++        self.assertRegex(header, r'int64_t\s+sandbox_extension_consume\(const char \*token\);')
++        self.assertRegex(header, r'int\s+sandbox_extension_release\(int64_t handle\);')
++
++    def test_extension_stubs_return_tokens_and_accept_them(self):
++        source = added('src/libsandbox/src/sandbox.c')
++        self.assertIn('return strdup("darling-lol-stub");', source)
++        self.assertRegex(source, r'int64_t\s+sandbox_extension_consume\(const char \*token\)')
++        self.assertIn('return token != NULL;', source)
++        self.assertNotIn('sandbox_extension_next_token',
++                         'integer token counters are not Apple ABI')
++
++
++if __name__ == '__main__':
++    unittest.main()
+diff --git a/tools/build-riot-network-change-check.py b/tools/build-riot-network-change-check.py
+new file mode 100755
+index 0000000..a9e862c
+--- /dev/null
++++ b/tools/build-riot-network-change-check.py
+@@ -0,0 +1,56 @@
++#!/usr/bin/env python3
++"""Build tools/riot-network-change-check.m against the configured SDK.
++
++The probe asks whether Darling's SystemConfiguration raises a reachability or
++dynamic-store notification on its own, which is what would make Chromium abort
++an in-flight request with ERR_NETWORK_CHANGED. Run it inside the guest; the
++host path must be under the configured prefix:
++
++    cp build/riot-network-change-check <prefix>/<guest_home>/netcheck
++    darling <prefix>/<guest_home>/netcheck
++
++The build prints both paths for the current configuration.
++"""
++import json
++import shlex
++import subprocess
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++NAME = 'riot-network-change-check'
++# Reuse AppKit's configured flags: they include the Darwin headers and the
++# Foundation/CoreFoundation include roots, without CFNetwork's forced prefixes.
++FLAGS = ROOT / 'build/darling-src/build/src/external/cocotron/AppKit/CMakeFiles/AppKit.dir/flags.make'
++
++
++def configuration():
++    return json.loads((ROOT / 'build/config.json').read_text())
++
++
++def main():
++    config = configuration()
++    flags = {}
++    for line in FLAGS.read_text().splitlines():
++        if line.startswith('C_') and ' = ' in line:
++            key, value = line.split(' = ', 1)
++            flags[key] = shlex.split(value)
++    obj = ROOT / f'build/{NAME}.o'
++    binary = ROOT / f'build/{NAME}'
++    subprocess.run(['clang', *flags['C_DEFINES'], *flags['C_INCLUDES'], *flags['C_FLAGS'],
++                    '-O2', '-fblocks', '-Wno-macro-redefined', '-c',
++                    str(ROOT / f'tools/{NAME}.m'), '-o', str(obj)], check=True)
++    subprocess.run(['clang', '-target', 'x86_64-apple-macosx11.0', '-fuse-ld=lld', '-nostdlib',
++                    '-isysroot', config['sdk'], str(obj),
++                    '-lSystem', '-lobjc',
++                    '-framework', 'SystemConfiguration', '-framework', 'CoreFoundation',
++                    '-o', str(binary)], check=True)
++    print(f'Built {binary}')
++    guest_probe = Path(config['prefix']) / config['guest_home'].lstrip('/') / NAME
++    print('Run inside the guest:')
++    print(f'  mkdir -p {shlex.quote(str(guest_probe.parent))}')
++    print(f'  cp {shlex.quote(str(binary))} {shlex.quote(str(guest_probe))}')
++    print(f'  darling {shlex.quote(str(guest_probe))}')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tools/build-riot-sendto-rdx-check.py b/tools/build-riot-sendto-rdx-check.py
+new file mode 100755
+index 0000000..c7c900e
+--- /dev/null
++++ b/tools/build-riot-sendto-rdx-check.py
+@@ -0,0 +1,60 @@
++#!/usr/bin/env python3
++"""Build tools/riot-sendto-rdx-check.c against the configured SDK.
++
++The probe prints the %rdx secondary return register after sendto(), send()
++and write() inside the guest, so it can be compared with the host. Chromium
++reports ERR_NETWORK_CHANGED (-21) when that register is nonzero after a
++successful send, which is what the 142 client's local UI load and every TLS
++handshake hit before the trampoline cleared it. Run it inside the guest; the
++host path must be under the configured prefix:
++
++    cp build/riot-sendto-rdx-check <prefix>/<guest_home>/rdxcheck
++    darling <prefix>/<guest_home>/rdxcheck
++
++The build prints both paths for the current configuration.
++"""
++import json
++import shlex
++import subprocess
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++NAME = 'riot-sendto-rdx-check'
++FLAGS = ROOT / 'build/darling-src/build/src/external/cocotron/AppKit/CMakeFiles/AppKit.dir/flags.make'
++
++
++def main():
++    config = json.loads((ROOT / 'build/config.json').read_text())
++    flags = {}
++    for line in FLAGS.read_text().splitlines():
++        if line.startswith('C_') and ' = ' in line:
++            key, value = line.split(' = ', 1)
++            flags[key] = shlex.split(value)
++    # AppKit force-includes Foundation headers, which need Objective-C; this is
++    # a plain C probe, so drop those pairs.
++    cflags, skip = [], False
++    for token in flags['C_FLAGS']:
++        if skip:
++            skip = False
++            continue
++        if token == '-include':
++            skip = True
++            continue
++        cflags.append(token)
++    obj = ROOT / f'build/{NAME}.o'
++    binary = ROOT / f'build/{NAME}'
++    subprocess.run(['clang', *flags['C_DEFINES'], *flags['C_INCLUDES'], *cflags,
++                    '-O2', '-Wno-macro-redefined', '-c',
++                    str(ROOT / f'tools/{NAME}.c'), '-o', str(obj)], check=True)
++    subprocess.run(['clang', '-target', 'x86_64-apple-macosx11.0', '-fuse-ld=lld', '-nostdlib',
++                    '-isysroot', config['sdk'], str(obj), '-lSystem', '-o', str(binary)], check=True)
++    print(f'Built {binary}')
++    guest_probe = Path(config['prefix']) / config['guest_home'].lstrip('/') / 'rdxcheck'
++    print('Run inside the guest:')
++    print(f'  mkdir -p {shlex.quote(str(guest_probe.parent))}')
++    print(f'  cp {shlex.quote(str(binary))} {shlex.quote(str(guest_probe))}')
++    print(f'  darling {shlex.quote(str(guest_probe))}')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tools/build-riot-socket-errno-check.py b/tools/build-riot-socket-errno-check.py
+new file mode 100755
+index 0000000..ae1c221
+--- /dev/null
++++ b/tools/build-riot-socket-errno-check.py
+@@ -0,0 +1,51 @@
++#!/usr/bin/env python3
++"""Build tools/riot-socket-errno-check.c against the configured SDK.
++
++The probe prints the errno a plain TCP connect() returns inside the guest, so
++it can be compared with the host. Chromium reports ERR_NETWORK_CHANGED (-21)
++for the 142 client's local UI load and for every TLS handshake, and one of its
++errno mappings produces that code. Run it inside the guest:
++
++    cp build/riot-socket-errno-check ~/.darling/Users/zero/socketcheck
++    darling ~/.darling/Users/zero/socketcheck
++"""
++import json
++import shlex
++import subprocess
++from pathlib import Path
++
++ROOT = Path(__file__).resolve().parents[1]
++NAME = 'riot-socket-errno-check'
++FLAGS = ROOT / 'build/darling-src/build/src/external/cocotron/AppKit/CMakeFiles/AppKit.dir/flags.make'
++
++
++def main():
++    config = json.loads((ROOT / 'build/config.json').read_text())
++    flags = {}
++    for line in FLAGS.read_text().splitlines():
++        if line.startswith('C_') and ' = ' in line:
++            key, value = line.split(' = ', 1)
++            flags[key] = shlex.split(value)
++    # AppKit force-includes Foundation headers, which need Objective-C; this is
++    # a plain C probe, so drop those pairs.
++    cflags, skip = [], False
++    for token in flags['C_FLAGS']:
++        if skip:
++            skip = False
++            continue
++        if token == '-include':
++            skip = True
++            continue
++        cflags.append(token)
++    obj = ROOT / f'build/{NAME}.o'
++    binary = ROOT / f'build/{NAME}'
++    subprocess.run(['clang', *flags['C_DEFINES'], *flags['C_INCLUDES'], *cflags,
++                    '-O2', '-Wno-macro-redefined', '-c',
++                    str(ROOT / f'tools/{NAME}.c'), '-o', str(obj)], check=True)
++    subprocess.run(['clang', '-target', 'x86_64-apple-macosx11.0', '-fuse-ld=lld', '-nostdlib',
++                    '-isysroot', config['sdk'], str(obj), '-lSystem', '-o', str(binary)], check=True)
++    print(f'Built {binary}')
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tools/riot-network-change-check.m b/tools/riot-network-change-check.m
+new file mode 100644
+index 0000000..edc36f4
+--- /dev/null
++++ b/tools/riot-network-change-check.m
+@@ -0,0 +1,81 @@
++#include <CoreFoundation/CoreFoundation.h>
++#include <SystemConfiguration/SystemConfiguration.h>
++#include <dispatch/dispatch.h>
++#include <stdio.h>
++#include <string.h>
++
++/* Chromium's NetworkChangeNotifierMac reports ERR_NETWORK_CHANGED when a
++ * notification fires while a request is in flight. This probe asks whether
++ * Darling's SystemConfiguration raises such a notification on its own: it
++ * watches 127.0.0.1 through SCNetworkReachability and watches the dynamic
++ * store's State:/Network/Global/IPv4, then counts callbacks for a few seconds
++ * without touching the network.
++
++   A reachability callback with kSCNetworkReachabilityFlagsReachable means the
++   path changed under the client with no user action; a dynamic-store callback
++   means the same for the store watcher. Silence means the change Chromium
++   reacts to comes from somewhere else. */
++
++static int reachability_calls = 0;
++static int store_calls = 0;
++
++static void reachability_changed(SCNetworkReachabilityRef target, SCNetworkReachabilityFlags flags, void* info)
++{
++	reachability_calls++;
++	printf("reachability callback %d: flags=0x%x reachable=%s\n", reachability_calls, flags,
++		(flags & kSCNetworkReachabilityFlagsReachable) ? "yes" : "no");
++	fflush(stdout);
++}
++
++static void store_changed(SCDynamicStoreRef store, CFArrayRef changed, void* info)
++{
++	store_calls++;
++	printf("dynamic store callback %d: %ld key(s) changed\n", store_calls,
++		changed ? (long)CFArrayGetCount(changed) : -1L);
++	fflush(stdout);
++}
++
++int main(void)
++{
++	SCNetworkReachabilityRef reachability = SCNetworkReachabilityCreateWithName(NULL, "127.0.0.1");
++	printf("SCNetworkReachabilityCreateWithName: %s\n", reachability ? "ok" : "NULL");
++
++	if (reachability) {
++		SCNetworkReachabilityContext context = { 0, NULL, NULL, NULL, NULL };
++		Boolean set = SCNetworkReachabilitySetCallback(reachability, reachability_changed, &context);
++		Boolean scheduled = SCNetworkReachabilityScheduleWithRunLoop(reachability,
++			CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
++		SCNetworkReachabilityFlags flags = 0;
++		Boolean got = SCNetworkReachabilityGetFlags(reachability, &flags);
++		printf("setCallback=%d schedule=%d getFlags=%d flags=0x%x\n",
++			(int)set, (int)scheduled, (int)got, flags);
++	} else {
++		/* Chromium falls back to a polling notifier when this fails, which
++		 * cannot produce ERR_NETWORK_CHANGED on its own. */
++		printf("no reachability object: the client uses a polling notifier\n");
++	}
++
++	SCDynamicStoreRef store = SCDynamicStoreCreate(NULL, CFSTR("darling-network-change-check"), store_changed, NULL);
++	printf("SCDynamicStoreCreate: %s\n", store ? "ok" : "NULL");
++	if (store) {
++		CFStringRef key = CFSTR("State:/Network/Global/IPv4");
++		CFStringRef pattern = CFSTR("State:/Network/");
++		CFArrayRef key_array = CFArrayCreate(NULL, (const void**)&key, 1, &kCFTypeArrayCallBacks);
++		CFArrayRef pattern_array = CFArrayCreate(NULL, (const void**)&pattern, 1, &kCFTypeArrayCallBacks);
++		Boolean set = SCDynamicStoreSetNotificationKeys(store, key_array, pattern_array);
++		CFRunLoopSourceRef source = SCDynamicStoreCreateRunLoopSource(NULL, store, 0);
++		printf("setNotificationKeys=%d runLoopSource=%s\n", (int)set, source ? "ok" : "NULL");
++		if (source) {
++			CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopDefaultMode);
++		}
++	}
++
++	printf("watching for 5 seconds\n");
++	fflush(stdout);
++	CFRunLoopRunInMode(kCFRunLoopDefaultMode, 5.0, false);
++
++	printf("result: reachability_callbacks=%d store_callbacks=%d verdict=%s\n",
++		reachability_calls, store_calls,
++		(reachability_calls || store_calls) ? "SPONTANEOUS-CHANGE" : "quiet");
++	return (reachability_calls || store_calls) ? 1 : 0;
++}
+diff --git a/tools/riot-sendto-rdx-check.c b/tools/riot-sendto-rdx-check.c
+new file mode 100644
+index 0000000..2790ecd
+--- /dev/null
++++ b/tools/riot-sendto-rdx-check.c
+@@ -0,0 +1,120 @@
++#include <arpa/inet.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <netinet/in.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++/* Chromium 150's WORK_AROUND_CRBUG_40064248 (net/socket/socket_apple.h)
++ * treats a nonzero secondary syscall return register (%rdx on x86_64) after a
++ * successful sendto/send/write as proof of the crbug: the kernel took the
++ * EJUSTRETURN path and never wrote the byte count. It then reports
++ * ERR_NETWORK_CHANGED (-21), which is exactly what Riot Client 142 logs for
++ * its local UI load and every TLS handshake.
++ *
++ * This probe reports both halves of the return so we can see whether Darwin's
++ * bsd_syscall.S clears %rdx as XNU does.
++ */
++
++struct syscall_return2 {
++	long value;
++	long secondary;
++};
++
++extern struct syscall_return2 capture_sendto(int, const void*, size_t, int,
++                                             const void*, unsigned);
++extern struct syscall_return2 capture_send(int, const void*, size_t, int);
++extern struct syscall_return2 capture_write(int, const void*, size_t);
++
++/* Tail-call the libc function so the caller-visible %rdx is untouched.
++ * A two-word struct return uses %rax:%rdx, matching the syscall ABI. */
++__asm__(
++	".text\n"
++	".globl _capture_sendto\n"
++	"_capture_sendto:\n\tjmp _sendto\n"
++	".globl _capture_send\n"
++	"_capture_send:\n\tjmp _send\n"
++	".globl _capture_write\n"
++	"_capture_write:\n\tjmp _write\n");
++
++static void show(const char* label, struct syscall_return2 r)
++{
++	if (r.value < 0)
++		printf("%s: rv=-1 errno=%d (%s), rdx=0x%lx\n", label, errno,
++		       strerror(errno), (unsigned long)r.secondary);
++	else
++		printf("%s: rv=%ld, rdx=0x%lx%s\n", label, r.value,
++		       (unsigned long)r.secondary,
++		       r.secondary != 0 ? "  <-- Chromium sees a bogus return" : "");
++}
++
++static int tcp_pair(int* client_out)
++{
++	struct sockaddr_in addr;
++	socklen_t len = sizeof(addr);
++	int listener = socket(AF_INET, SOCK_STREAM, 0);
++	int client, server;
++
++	memset(&addr, 0, sizeof(addr));
++	addr.sin_family = AF_INET;
++	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
++	addr.sin_port = 0;
++	if (listener < 0 || bind(listener, (struct sockaddr*)&addr, sizeof(addr)) < 0 ||
++	    listen(listener, 1) < 0 ||
++	    getsockname(listener, (struct sockaddr*)&addr, &len) < 0) {
++		printf("tcp listener setup failed: errno=%d (%s)\n", errno, strerror(errno));
++		if (listener >= 0)
++			close(listener);
++		return -1;
++	}
++	client = socket(AF_INET, SOCK_STREAM, 0);
++	if (client < 0 ||
++	    connect(client, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
++		printf("tcp connect failed: errno=%d (%s)\n", errno, strerror(errno));
++		close(listener);
++		return -1;
++	}
++	server = accept(listener, NULL, NULL);
++	close(listener);
++	if (server < 0) {
++		printf("tcp accept failed: errno=%d (%s)\n", errno, strerror(errno));
++		close(client);
++		return -1;
++	}
++	*client_out = client;
++	return server;
++}
++
++int main(void)
++{
++	struct syscall_return2 r;
++	char buf[16] = "probe";
++	int pair[2], client, server;
++
++	setvbuf(stdout, NULL, _IONBF, 0);
++	printf("capture sizes: sendto=%zu send=%zu write=%zu (two longs expected 16)\n",
++	       sizeof(struct syscall_return2), sizeof(struct syscall_return2),
++	       sizeof(struct syscall_return2));
++
++	if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0) {
++		r = capture_sendto(pair[0], buf, 5, 0, NULL, 0);
++		show("unix stream sendto(5)", r);
++		close(pair[0]);
++		close(pair[1]);
++	}
++
++	server = tcp_pair(&client);
++	if (server >= 0) {
++		r = capture_sendto(client, buf, 5, 0, NULL, 0);
++		show("tcp sendto(5)", r);
++		r = capture_send(client, buf, 5, 0);
++		show("tcp send(5)", r);
++		r = capture_write(client, buf, 5);
++		show("tcp write(5)", r);
++		close(client);
++		close(server);
++	}
++	return 0;
++}
+diff --git a/tools/riot-socket-errno-check.c b/tools/riot-socket-errno-check.c
+new file mode 100644
+index 0000000..c7f05a0
+--- /dev/null
++++ b/tools/riot-socket-errno-check.c
+@@ -0,0 +1,74 @@
++#include <errno.h>
++#include <netinet/in.h>
++#include <poll.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#include <arpa/inet.h>
++#include <fcntl.h>
++
++/* Chromium connects non-blocking, waits in poll(), reads SO_ERROR, then
++ * sends and receives. ERR_NETWORK_CHANGED (-21) appears for every TLS
++ * handshake on the 142 client, and one of this chain's errno values is the
++ * likely source, so print each step. */
++
++static void report(const char* label, int err)
++{
++	printf("%s: errno=%d (%s)\n", label, err, strerror(err));
++}
++
++static int connect_to(const char* address, int port)
++{
++	struct sockaddr_in addr;
++	int fd;
++	memset(&addr, 0, sizeof(addr));
++	addr.sin_family = AF_INET;
++	addr.sin_port = htons(port);
++	inet_pton(AF_INET, address, &addr.sin_addr);
++	fd = socket(AF_INET, SOCK_STREAM, 0);
++	if (fd < 0)
++		return -1;
++	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
++	if (connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
++		if (errno != EINPROGRESS) {
++			report("nonblocking connect", errno);
++			close(fd);
++			return -1;
++		}
++		report("nonblocking connect", EINPROGRESS);
++	}
++	return fd;
++}
++
++int main(void)
++{
++	setvbuf(stdout, NULL, _IONBF, 0);
++	int fd = connect_to("1.1.1.1", 443);
++	if (fd >= 0) {
++		struct pollfd pfd = { fd, POLLOUT, 0 };
++		int ready = poll(&pfd, 1, 5000);
++		printf("poll POLLOUT: ready=%d revents=0x%x\n", ready, pfd.revents);
++		if (ready < 0)
++			report("poll", errno);
++		int error = -1;
++		socklen_t len = sizeof(error);
++		if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &len) == 0)
++			printf("SO_ERROR=%d (%s)\n", error, strerror(error));
++		else
++			report("getsockopt SO_ERROR", errno);
++		int written = (int)send(fd, "x", 1, 0);
++		if (written < 0)
++			report("send", errno);
++		else
++			printf("send: wrote %d\n", written);
++		char buf[16];
++		ssize_t got = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
++		if (got < 0)
++			report("recv", errno);
++		else
++			printf("recv: got %zd\n", got);
++		close(fd);
++	}
++	return 0;
++}

@@ -21,7 +21,9 @@ for b in erb gem irb rake rdoc ri ruby testrb python python2.7 python2.7-config 
 B=$A/usr/libexec/darling/usr/lib/host-bundle; mkdir -p $B
 # libGLU: Darling's OpenGL framework loads it, and without it the Riot installer aborts at launch
 # (seen on a Void laptop with no glu package)
-LIBS="libjpeg.so.8 libgif.so.7 libtiff.so.6 libfuse.so.2 libGLU.so.1"
+# libxml2.so.2: mldr and darlingserver parse entitlements with it since darling-lol cf1fc55; distros on
+# libxml2 >= 2.14 only ship libxml2.so.16 (Arch), so without it darlingserver doesn't start
+LIBS="libjpeg.so.8 libgif.so.7 libtiff.so.6 libfuse.so.2 libGLU.so.1 libxml2.so.2"
 # ffmpeg 6.1 built with decoders/demuxers only and no external libraries (scripts/build-ffmpeg.sh):
 # same sonames Darling expects, ~15 MB instead of ~160 MB of distro codecs
 FFMPEG=${FFMPEG:-/build/ffmpeg-min/lib}
@@ -34,6 +36,7 @@ ln -sf $(basename $LLVM) $B/libLLVM-23.so
 for l in libavcodec.so.60 libavformat.so.60 libavutil.so.58 libswresample.so.4; do cp -L "$FFMPEG/$l" $B/; done
 for f in $B/*.so*; do [ -L "$f" ] || patchelf --set-rpath '$ORIGIN' "$f"; done
 patchelf --set-rpath '$ORIGIN/../../lib/host-bundle' $A/usr/libexec/darling/usr/libexec/darling/mldr
+patchelf --set-rpath '$ORIGIN/../libexec/darling/usr/lib/host-bundle' $A/usr/bin/darlingserver
 # Transporte X11 SHM de darling-lol
 install -m755 $P/build/libdarling-xshm.so $A/usr/lib/darling-lol/
 # Iridium lleva la ruta absoluta del LLVM de Ubuntu: dejar solo el nombre (lo resuelve el RUNPATH de mldr)
