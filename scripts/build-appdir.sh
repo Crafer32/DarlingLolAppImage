@@ -11,11 +11,22 @@ mkdir -p $A/usr/libexec; cp -a /usr/local/libexec/darling $A/usr/libexec/
 find $A/usr/libexec/darling -perm -4000 -exec chmod u-s {} + 2>/dev/null || true
 # Darling's userland ships man pages and vim; nothing in the game path uses them (~80 MB)
 rm -rf $A/usr/libexec/darling/usr/share/man $A/usr/libexec/darling/usr/share/vim
+# More command-line userland the Riot Client and the game never call (vim, BIND and Berkeley DB tools,
+# groff, file's magic database, the word list and docs): ~8 MB. zsh, bash and terminfo stay for --shell
+for b in vi vim view ex rview rvim vimdiff xxd dig host nslookup nsupdate delv file groff groffer nroff troff \
+	db_archive db_checkpoint db_codegen db_deadlock db_dump db_hotbackup db_load db_printlog db_recover db_stat \
+	db_upgrade db_verify; do rm -f $A/usr/libexec/darling/usr/bin/$b; done
+rm -rf $A/usr/libexec/darling/usr/share/groff $A/usr/libexec/darling/usr/share/dict \
+	$A/usr/libexec/darling/usr/share/doc $A/usr/libexec/darling/usr/share/file
 # macOS's bundled Ruby 2.6 and Python 2.7 (~112 MB): nothing in the Riot Client or the game uses
 # them, and the launcher scripts run on the host's python3
 D=$A/usr/libexec/darling
 rm -rf $D/System/Library/Frameworks/Ruby.framework $D/System/Library/Frameworks/Python.framework \
 	$D/usr/lib/ruby $D/usr/lib/libruby*.dylib $D/Library/Ruby $D/Library/Python
+# macOS's Perl 5.18 and 5.28 (~16 MB): same as Ruby and Python, nothing in the game path runs perl
+rm -rf $D/System/Library/Perl $D/Library/Perl
+for b in perl perl5.18 perl5.28 perlbug perlbug5.18 perlbug5.28 perldoc perldoc5.18 perldoc5.28 \
+	perlivp perlivp5.18 perlivp5.28 perlthanks perlthanks5.18 perlthanks5.28; do rm -f $D/usr/bin/$b; done
 for b in erb gem irb rake rdoc ri ruby testrb python python2.7 python2.7-config python-config pydoc pydoc2.7; do rm -f $D/usr/bin/$b; done
 # Librerías del host de ABI variable, empaquetadas junto a mldr
 B=$A/usr/libexec/darling/usr/lib/host-bundle; mkdir -p $B
@@ -23,7 +34,9 @@ B=$A/usr/libexec/darling/usr/lib/host-bundle; mkdir -p $B
 # (seen on a Void laptop with no glu package)
 # libxml2.so.2: mldr and darlingserver parse entitlements with it since darling-lol cf1fc55; distros on
 # libxml2 >= 2.14 only ship libxml2.so.16 (Arch), so without it darlingserver doesn't start
-LIBS="libjpeg.so.8 libgif.so.7 libtiff.so.6 libfuse.so.2 libGLU.so.1 libxml2.so.2"
+# (built without ICU by scripts/build-libxml2-min.sh, see there)
+LIBS="libjpeg.so.8 libgif.so.7 libtiff.so.6 libfuse.so.2 libGLU.so.1"
+LIBXML2=$(readlink -f /build/libxml2-min/lib/libxml2.so.2)
 # ffmpeg 6.1 built with decoders/demuxers only and no external libraries (scripts/build-ffmpeg.sh):
 # same sonames Darling expects, ~15 MB instead of ~160 MB of distro codecs
 FFMPEG=${FFMPEG:-/build/ffmpeg-min/lib}
@@ -31,8 +44,10 @@ FFMPEG=${FFMPEG:-/build/ffmpeg-min/lib}
 LLVM=$(readlink -f /build/llvm-min/lib/libLLVM.so.23.1)
 EXCL='/(libc|libm|libdl|libpthread|librt|ld-linux-x86-64|libresolv|libutil|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libGLdispatch|libgbm|libdrm|libvulkan|libX11|libX11-xcb|libXext|libXau|libXdmcp|libXfixes|libXrender|libxcb[^/]*|libwayland[^/]*|libasound|libpulse[^/]*|libdbus-1|libsystemd|libudev|libfontconfig|libfreetype|libexpat|libz|libbsd|libmd|libcap|libgpg-error|libgcrypt|liblzma|libzstd|libbz2|libcrypto|libssl|libselinux|libpcre2-8|libglib-2.0|libgobject-2.0|libgio-2.0|libgmodule-2.0|libblkid|libmount|liblz4)\.so'
 { for l in $LIBS; do p=$(ldconfig -p | grep -m1 -P "^\s$l " | sed 's/.*=> //'); echo $p; ldd $p | awk '{print $3}'; done
+  echo $LIBXML2; ldd $LIBXML2 | awk '{print $3}'
   echo $LLVM; ldd $LLVM | awk '{print $3}'; } | grep / | sort -u | grep -v -E "$EXCL" | while read f; do cp -L "$f" $B/; done
 ln -sf $(basename $LLVM) $B/libLLVM-23.so
+mv $B/$(basename $LIBXML2) $B/libxml2.so.2
 for l in libavcodec.so.60 libavformat.so.60 libavutil.so.58 libswresample.so.4; do cp -L "$FFMPEG/$l" $B/; done
 for f in $B/*.so*; do [ -L "$f" ] || patchelf --set-rpath '$ORIGIN' "$f"; done
 patchelf --set-rpath '$ORIGIN/../../lib/host-bundle' $A/usr/libexec/darling/usr/libexec/darling/mldr
