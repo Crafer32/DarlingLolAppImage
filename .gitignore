@@ -2,3 +2,5 @@ release/
 *.AppImage
 work/
 NOTAS.md
+work-*/
+build-*.log
