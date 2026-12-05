@@ -8,7 +8,8 @@ rm -rf $A; mkdir -p $A/usr/bin $A/usr/lib/darling-lol $A/usr/share/darling-lol
 # Darling (sin setuid: el modo rootless se activa solo)
 install -m755 /usr/local/bin/darling /usr/local/bin/darlingserver /usr/local/bin/darling-coredump $A/usr/bin/
 mkdir -p $A/usr/libexec; cp -a /usr/local/libexec/darling $A/usr/libexec/
-find $A/usr/libexec/darling -perm -4000 -exec chmod u-s {} + 2>/dev/null || true
+find $A/usr/libexec/darling -perm /6000 -exec chmod u-s,g-s {} + 2>/dev/null || true
+chmod -R a+rX $A/usr/libexec/darling
 # Darling's userland ships man pages and vim; nothing in the game path uses them (~80 MB)
 rm -rf $A/usr/libexec/darling/usr/share/man $A/usr/libexec/darling/usr/share/vim
 # More command-line userland the Riot Client and the game never call (vim, BIND and Berkeley DB tools,
@@ -57,7 +58,7 @@ install -m755 $P/build/libdarling-xshm.so $A/usr/lib/darling-lol/
 # Iridium lleva la ruta absoluta del LLVM de Ubuntu: dejar solo el nombre (lo resuelve el RUNPATH de mldr)
 python3 /repo/scripts/fix-llvm-path.py $(grep -rl -a /usr/lib/llvm-23/lib/libLLVM-23.so /build/prefix/Users/lol $A/usr/libexec/darling 2>/dev/null) || true
 # Runtime por usuario (overlays) + system_profiler
-tar -C /build/prefix/Users/lol -czf $A/usr/share/darling-lol/guest-runtime.tar.gz RuntimeFrameworks RuntimeLibraries libDarlingXShm.dylib
+tar -C /build/prefix/Users/lol -cf $A/usr/share/darling-lol/guest-runtime.tar RuntimeFrameworks RuntimeLibraries libDarlingXShm.dylib
 install -m755 /build/prefix/usr/sbin/system_profiler $A/usr/share/darling-lol/system_profiler
 # Proyecto (scripts y plantillas; se renderiza en el PC del usuario)
 mkdir -p $A/usr/share/darling-lol/project

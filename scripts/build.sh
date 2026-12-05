@@ -33,7 +33,6 @@ if [ "${STEP:-all}" = all ]; then
 		echo "applied upstream PR #$pr"
 	done
 	run 'git lfs install --skip-repo >/dev/null; python3 scripts/configure.py --guest-user lol --prefix /build/prefix && python3 scripts/prepare.py'
-	run 'sh /repo/scripts/build-ffmpeg.sh'
 	patch -d "$WORK/darling-lol/build/darling-src" -p1 < "$REPO/patches/darling-rootless.patch"
 	# soft FD limit fallback; darling-lol PR #107 makes the same change, so skip it when that's in
 	if patch -d "$WORK/darling-lol/build/darling-src" -p1 --dry-run -s -f < "$REPO/patches/darling-rootless-fdlimit.patch" >/dev/null; then
@@ -70,16 +69,18 @@ fi
 VERSION=${VERSION:-$(cat "$REPO/VERSION")}
 run 'sh /repo/scripts/build-llvm-min.sh'
 run 'sh /repo/scripts/build-libxml2-min.sh'
+run 'sh /repo/scripts/build-ffmpeg.sh'
 run "VERSION=$VERSION sh /repo/scripts/build-appdir.sh"
 [ -x "$WORK/appimagetool" ] || curl -sL -o "$WORK/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
 [ -f "$WORK/runtime-x86_64" ] || curl -sL -o "$WORK/runtime-x86_64" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
 chmod +x "$WORK/appimagetool"
-# zstd level 19 with 1 MiB blocks: ~9% smaller than the defaults (172 -> 156 MB on 1.1)
+# zstd level 22 (the maximum) with 1 MiB blocks. appimagetool's bundled mksquashfs only has zstd, so
+# xz isn't an option. The AppImage is read once per version (AppRun unpacks the runtime on first run)
 # update information for AppImageUpdate / Gear Lever: the .zsync next to each GitHub release asset
 UPDATE_INFO=${UPDATE_INFO-"gh-releases-zsync|Crafer32|DarlingLolAppImage|latest|DarlingLol-*x86_64.AppImage.zsync"}
 (cd "$REPO/release" && ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$WORK/appimagetool" --runtime-file "$WORK/runtime-x86_64" --comp zstd \
 	${UPDATE_INFO:+-u "$UPDATE_INFO"} \
-	--mksquashfs-opt -Xcompression-level --mksquashfs-opt 19 --mksquashfs-opt -b --mksquashfs-opt 1M \
+	--mksquashfs-opt -Xcompression-level --mksquashfs-opt 22 --mksquashfs-opt -b --mksquashfs-opt 1M \
 	"$WORK/AppDir" "$REPO/release/DarlingLol-$VERSION-x86_64.AppImage")
 python3 "$REPO/scripts/check-appimage.py" "$REPO/release/DarlingLol-$VERSION-x86_64.AppImage"
 echo "Done: release/DarlingLol-$VERSION-x86_64.AppImage"
