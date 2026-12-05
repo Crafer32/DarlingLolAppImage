@@ -71,6 +71,16 @@ run 'sh /repo/scripts/build-llvm-min.sh'
 run 'sh /repo/scripts/build-libxml2-min.sh'
 run 'sh /repo/scripts/build-ffmpeg.sh'
 run "VERSION=$VERSION sh /repo/scripts/build-appdir.sh"
+# Maximum compression: usr/ goes into the AppImage as one xz -9e tarball (x86 BCJ filter, 128 MiB
+# dictionary), ~12% smaller than zstd -22. The official AppImage runtime only reads zstd/zlib squashfs,
+# but AppRun unpacks usr/ to ~/.darling-lol/runtime on first run anyway, so it unpacks this instead.
+# VERSION and BUILD stay outside: AppRun reads them before unpacking. XZ=0 skips it.
+if [ "${XZ:-1}" = 1 ]; then
+	tar -C "$WORK/AppDir/usr" --owner=0 --group=0 --numeric-owner -cf - . |
+		xz -T1 --x86 --lzma2=preset=9e,dict=128MiB > "$WORK/AppDir/payload.tar.xz"
+	find "$WORK/AppDir/usr" -mindepth 1 -depth ! -path "$WORK/AppDir/usr/share" ! -path "$WORK/AppDir/usr/share/darling-lol" \
+		! -path "$WORK/AppDir/usr/share/darling-lol/VERSION" ! -path "$WORK/AppDir/usr/share/darling-lol/BUILD" -exec rm -rf {} +
+fi
 [ -x "$WORK/appimagetool" ] || curl -sL -o "$WORK/appimagetool" https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
 [ -f "$WORK/runtime-x86_64" ] || curl -sL -o "$WORK/runtime-x86_64" https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64
 chmod +x "$WORK/appimagetool"
