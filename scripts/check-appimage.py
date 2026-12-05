@@ -48,7 +48,7 @@ def main(appimage):
         bundle = os.path.join(root, "usr/libexec/darling/usr/lib/host-bundle")
 
         # launcher pieces
-        for f in ["VERSION", "BUILD", "watch.py", "autoplay.py", "fonts.conf", "fonts/DejaVuSans.ttf", "guest-runtime.tar.gz", "system_profiler"]:
+        for f in ["VERSION", "BUILD", "watch.py", "autoplay.py", "fonts.conf", "fonts/DejaVuSans.ttf", "guest-runtime.tar", "system_profiler"]:
             (ok if os.path.exists(os.path.join(share, f)) else fail)(f"usr/share/darling-lol/{f}")
         version = open(os.path.join(share, "VERSION")).read().strip()
         print(f"     version {version}, build {open(os.path.join(share, 'BUILD')).read().strip() if os.path.exists(os.path.join(share, 'BUILD')) else '?'}")

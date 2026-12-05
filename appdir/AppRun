@@ -180,7 +180,7 @@ if [ ! -f "$GUEST_HOME/.darling-lol-runtime" ] || [ "$(cat "$GUEST_HOME/.darling
 	chmod 1777 "$DPREFIX/private/tmp"
 	darling shutdown 2>/dev/null || true
 	mkdir -p "$GUEST_HOME"
-	tar -C "$GUEST_HOME" -xzf "$RT/share/darling-lol/guest-runtime.tar.gz"
+	tar -C "$GUEST_HOME" -xf "$RT/share/darling-lol/guest-runtime.tar"
 	mkdir -p "$DPREFIX/usr/sbin"
 	install -m755 "$RT/share/darling-lol/system_profiler" "$DPREFIX/usr/sbin/system_profiler"
 	if [ -n "$new_prefix" ]; then
