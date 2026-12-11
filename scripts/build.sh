@@ -8,7 +8,7 @@
 set -eu
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 WORK=${WORK:-$REPO/work}
-DARLING_LOL_REF=${DARLING_LOL_REF:-7b033e2}
+DARLING_LOL_REF=${DARLING_LOL_REF:-152173b}
 # open upstream pull requests applied on top, in this order (diffs in patches/upstream-prs/, each on top of the previous);
 # none since 1.6: all the ones 1.5 needed are merged (the 1.5 diffs are in patches/old/)
 UPSTREAM_PRS=${UPSTREAM_PRS-}
@@ -57,8 +57,10 @@ if [ "${STEP:-all}" = all ]; then
 	fi
 fi
 if [ "${STEP:-all}" = all ] || [ "$STEP" = compile ]; then
+	# COMPONENTS and DARLING_SKIP_*: same as darling-lol scripts/build.sh; since 2026-12 prepare.py does not fetch the submodules of the parts left out
 	run "cmake -S build/darling-src -B build/darling-src/build -G 'Unix Makefiles' -DCMAKE_BUILD_TYPE= -DTARGET_i386=OFF \
 		-DCMAKE_INSTALL_PREFIX=/usr/local -DENABLE_METAL=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+		-DCOMPONENTS=cli,gui_frameworks,gui_stubs -DDARLING_SKIP_LEGACY_LIBRESSL=ON -DDARLING_SKIP_OPENJDK=ON -DDARLING_FAST_STUBS=ON \
 		-DCMAKE_C_FLAGS='-O3 -march=x86-64-v2 -mtune=generic -pipe' -DCMAKE_CXX_FLAGS='-O3 -march=x86-64-v2 -mtune=generic -pipe' \
 		&& cmake --build build/darling-src/build --parallel $JOBS && cmake --install build/darling-src/build \
 		&& python3 -m venv build/venv && build/venv/bin/pip install -q -r requirements.txt \
