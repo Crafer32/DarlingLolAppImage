@@ -11,7 +11,7 @@ set -eu
 COMMIT=$(dpkg-query -W -f '${Version}' libllvm23 | sed -n 's/.*+\([0-9a-f]\{12\}\)-.*/\1/p')
 [ -n "$COMMIT" ] || { echo "Could not read the LLVM commit from libllvm23" >&2; exit 1; }
 OUT=/build/llvm-min
-STAMP="$COMMIT $(sha256sum /repo/scripts/llvm-exports.txt | cut -c1-12)"
+STAMP="$COMMIT $(sha256sum /repo/scripts/llvm-exports.txt | cut -c1-12) tag-darlinglol"
 [ -f "$OUT/.commit" ] && [ "$(cat "$OUT/.commit")" = "$STAMP" ] && exit 0
 cd /build
 # llvm/ also includes headers from libc/ (shared math) and third-party/
@@ -39,7 +39,12 @@ cmake -S "$SRC/llvm" -B /build/llvm-min-exports-build -G Ninja \
 MAP=/build/llvm-min-exports-build/lib/tools/llvm-shlib/simple_version_script.map
 TAG=$(sed -n 's/^\([A-Za-z0-9_.]*\) *{.*/\1/p' "$MAP" | head -1)
 [ -n "$TAG" ] || { echo "Could not read the version tag from $MAP" >&2; exit 1; }
+# Our own tag instead of LLVM's (LLVM_23.1): distros whose Mesa links the same LLVM major (Fedora 45:
+# libLLVM.so.23.1) must never bind their LLVM symbols to this cut-down copy, or the other way round
+TAG=DARLINGLOL_LLVM_23
 { echo "$TAG { global:"; sed 's/$/;/' /repo/scripts/llvm-exports.txt; echo "local: *; };"; } > "$MAP"
+# ninja does not track the version script: force the relink so a changed export list or tag is applied
+rm -f /build/llvm-min-exports-build/lib/libLLVM.so*
 ninja -C /build/llvm-min-exports-build -j"$(nproc)" LLVM
 mkdir -p "$OUT/lib"
 rm -f "$OUT"/lib/libLLVM.so.*

@@ -69,7 +69,7 @@ def main(appimage):
         # LLVM C API used by Iridium
         iridium = os.path.join(root, "usr/libexec/darling/usr/lib/darling/libiridium.dylib")
         want = set(re.findall(r"^(LLVM[A-Za-z0-9]+)$", run("strings", "-a", iridium), re.M))
-        have = {s.split("@")[0] for s in re.findall(r" T (\S+)", run("nm", "-D", "--defined-only", os.path.join(bundle, "libLLVM.so.23.1")))}
+        have = {s.split("@")[0] for s in re.findall(r" T (\S+)", run("nm", "-D", "--defined-only", os.path.join(bundle, "libLLVM-darlinglol.so.23")))}
         lost = sorted(want - have)
         (fail if lost else ok)(f"libLLVM exports the {len(want)} C API functions libiridium uses" + (f" (missing {', '.join(lost)})" if lost else ""))
 

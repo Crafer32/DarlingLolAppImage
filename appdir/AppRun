@@ -114,6 +114,13 @@ PY
 	mv "$RT.partial" "$RT"
 	for old in "$BASE"/runtime/*; do [ "$old" = "$RT" ] || rm -rf "$old"; done
 fi
+# OpenSSL 3 fallback: darlingserver and mldr need libcrypto.so.3, and distros on OpenSSL 4 (Fedora 45)
+# only ship it in a compat package. Use the bundled copy only when the system has none, so a newer
+# system OpenSSL 3 is never shadowed. Checked on every launch (the user may add or remove the package).
+HB=$RT/libexec/darling/usr/lib/host-bundle
+has_system_lib() { for d in /usr/lib64 /lib64 /usr/lib/x86_64-linux-gnu /lib/x86_64-linux-gnu /usr/lib /lib; do [ -e "$d/$1" ] && return 0; done; return 1; }
+if has_system_lib libcrypto.so.3; then rm -f "$HB/libcrypto.so.3"
+elif [ ! -e "$HB/libcrypto.so.3" ]; then cp "$RT/lib/darling-lol/fallback/libcrypto.so.3" "$HB/"; fi
 
 # ---- Menu entry: a launcher in the applications menu pointing at this AppImage, refreshed when
 # the file is moved or renamed. DARLING_LOL_NO_DESKTOP=1 skips it.
@@ -210,7 +217,9 @@ case "${1:-}" in
 	--shutdown) exec darling shutdown ;;
 	--installer) exec sh scripts/installer.sh "$(echo "$RCLOL_REGION" | tr '[:upper:]' '[:lower:]')" ;;
 esac
-if [ ! -d "$DPREFIX/Users/Shared/Riot Games/Riot Client.app" ] && [ ! -e "$DPREFIX/Applications/Riot Client.app" ]; then
+# Same test as tools/run-riot-client.sh: a first install that failed halfway leaves an empty
+# "Riot Client.app", which must still send the user to the installer (it removes the partial copy)
+if [ ! -d "$DPREFIX/Users/Shared/Riot Games/Riot Client.app/Contents/MacOS" ] && [ ! -e "$DPREFIX/Applications/Riot Client.app" ]; then
 	say "Riot Client is not installed yet: starting the installer (region $RCLOL_REGION)."
 	exec sh scripts/installer.sh "$(echo "$RCLOL_REGION" | tr '[:upper:]' '[:lower:]')"
 fi

@@ -47,12 +47,21 @@ EXCL='/(libc|libm|libdl|libpthread|librt|ld-linux-x86-64|libresolv|libutil|libgc
 { for l in $LIBS; do p=$(ldconfig -p | grep -m1 -P "^\s$l " | sed 's/.*=> //'); echo $p; ldd $p | awk '{print $3}'; done
   echo $LIBXML2; ldd $LIBXML2 | awk '{print $3}'
   echo $LLVM; ldd $LLVM | awk '{print $3}'; } | grep / | sort -u | grep -v -E "$EXCL" | while read f; do cp -L "$f" $B/; done
-ln -sf $(basename $LLVM) $B/libLLVM-23.so
+# Own file name and SONAME: with LLVM's libLLVM.so.23.1, a host Mesa built on the same LLVM major (Fedora 45)
+# takes this cut-down copy instead of the system one and EGL fails (eglGetDisplay -> NO_DISPLAY, CGL 10017)
+mv $B/$(basename $LLVM) $B/libLLVM-darlinglol.so.23
+patchelf --set-soname libLLVM-darlinglol.so.23 $B/libLLVM-darlinglol.so.23
+ln -sf libLLVM-darlinglol.so.23 $B/libLLVM-23.so
 mv $B/$(basename $LIBXML2) $B/libxml2.so.2
 for l in libavcodec.so.60 libavformat.so.60 libavutil.so.58 libswresample.so.4; do cp -L "$FFMPEG/$l" $B/; done
 for f in $B/*.so*; do [ -L "$f" ] || patchelf --set-rpath '$ORIGIN' "$f"; done
 patchelf --set-rpath '$ORIGIN/../../lib/host-bundle' $A/usr/libexec/darling/usr/libexec/darling/mldr
 patchelf --set-rpath '$ORIGIN/../libexec/darling/usr/lib/host-bundle' $A/usr/bin/darlingserver
+# libcrypto.so.3 for distros on OpenSSL 4 (Fedora 45). Not in host-bundle: AppRun copies it there only
+# when the system has no libcrypto.so.3, so a newer system OpenSSL 3 is never shadowed
+mkdir -p $A/usr/lib/darling-lol/fallback
+cp -L $(ldconfig -p | grep -m1 -P '^\slibcrypto.so.3 ' | sed 's/.*=> //') $A/usr/lib/darling-lol/fallback/libcrypto.so.3
+ldd $A/usr/lib/darling-lol/fallback/libcrypto.so.3
 # Transporte X11 SHM de darling-lol
 install -m755 $P/build/libdarling-xshm.so $A/usr/lib/darling-lol/
 # Iridium lleva la ruta absoluta del LLVM de Ubuntu: dejar solo el nombre (lo resuelve el RUNPATH de mldr)
