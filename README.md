@@ -35,6 +35,9 @@ Client leaves background agents running, so without this it would keep going). S
 | `RCLOL_AUTO_SHUTDOWN_DELAY` | `90` | seconds to wait before stopping Darling |
 | `RCLOL_AUTOPLAY` | `1` | `0` waits for you to press Play |
 | `RCLOL_HIDE_RIOT_CLIENT` | `1` | `0` leaves the Riot Client window on the taskbar while League runs |
+| `RCLOL_MUTE_RIOT_CLIENT` | `1` | `0` leaves the Riot Client sound on while League runs (muting uses `pactl`) |
+| `RCLOL_QUIT_WITH_LEAGUE` | `1` | `0` keeps the Riot Client open after League closes (by default it closes, so the session and the launcher end) |
+| `RCLOL_QUIT_DELAY` | `15` | seconds League must stay closed before the Riot Client is closed |
 | `RCLOL_CLOSE_CLIENT_IN_GAME` | `1` | `0` keeps the League client open during matches (in-client chat) |
 | `DARLING_LOL_HOME` | `~/.darling-lol` | where everything is stored |
 | `DARLING_LOL_NO_DESKTOP` | unset | `1` skips the applications menu entry the AppImage adds for itself |
